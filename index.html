@@ -20,6 +20,27 @@
 <div id="toast" role="status" aria-live="polite"></div>
 <dialog id="dlg"></dialog>
 <noscript>This app needs JavaScript.</noscript>
-<script type="module" src="js/app.js"></script>
+<script>
+// Runs even when the app's own code cannot load, and says why.
+async function loadFailed() {
+  var main = document.getElementById('main'), say = function (title, lines) {
+    main.textContent = '';
+    var h = document.createElement('h1'); h.textContent = title; main.append(h);
+    lines.forEach(function (t) { var p = document.createElement('p'); p.textContent = t; main.append(p); });
+  };
+  if (location.protocol === 'file:') return say('Open the app from its web address', [
+    'This page was opened as a file on your computer. Browsers do not let the app run that way.',
+    'Use your GitHub Pages address (https://USERNAME.github.io/study-tracker/), or on this laptop start tools\\serve.ps1 and open http://localhost:8123/app/.']);
+  var files = ['js/app.js', 'js/time.js', 'js/model.js', 'js/store.js', 'js/sheets.js', 'js/config.js', 'vendor/firebase-app.js', 'vendor/firebase-auth.js', 'vendor/firebase-firestore.js', 'vendor/xlsx.full.min.js'];
+  var found = await Promise.all(files.map(function (f) { return fetch(f, { cache: 'no-store' }).then(function (r) { return r.ok; }, function () { return null; }); }));
+  var missing = files.filter(function (f, i) { return found[i] === false; });
+  if (missing.length) return say('Some app files are missing', ['The website does not have: ' + missing.join(', ') + '.',
+    'Upload the js, vendor and icons folders again, as folders, next to index.html. Then wait a few minutes and reload.']);
+  if (found.indexOf(null) >= 0) return say('Could not download the app', ['Check your internet connection, then reload.']);
+  say('The app could not start', ['All its files are here, but one has an error. The most likely one is js/config.js: check that every quote, comma and brace is there.', window.startError || '']);
+}
+addEventListener('error', function (e) { if (e.message && !window.appStarted) { window.startError = e.message + ' (' + String(e.filename).split('/').pop() + ', line ' + e.lineno + ')'; loadFailed(); } });
+</script>
+<script type="module" src="js/app.js" onerror="loadFailed()"></script>
 </body>
 </html>
