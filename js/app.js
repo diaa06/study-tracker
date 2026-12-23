@@ -6,6 +6,8 @@ import { Raw, esc, out, h } from './html.js';
 import { pickerHtml, readPicker } from './picker.js';
 import { localStore, cloudStore, firebase } from './store.js';
 import { firebaseConfig } from './config.js';
+import { courseSlots, focusMark, refocus, snapshot, settle, enter } from './look.js';
+import { weekStart, weekHtml } from './week.js';
 
 // ---------- small helpers ----------
 const $ = s => document.querySelector(s);
@@ -37,7 +39,7 @@ Planning rules, unless I say otherwise:
 - At the end, list what you changed and the hours planned for each day.
 
 My changes:`;
-let store, fb, tab = location.hash.slice(1) || 'today', filt = { course: '', source: '' }, imp = null, statCourse = '', lastDay = '';
+let store, fb, tab = location.hash.slice(1) || 'today', filt = { course: '', source: '' }, imp = null, statCourse = '', lastDay = '', shown = '', weekAt = '', slots = new Map(), opener = null;
 const V = () => M.view(store.db);
 const hours = n => `${Math.round(n * 100) / 100} h`;
 
@@ -55,11 +57,12 @@ function toast(msg, action, fn) {
 /** Show a dialog; resolves to {id, form}. id is null when dismissed. check(form,id) may return an error text. */
 function ask({ title, body = '', buttons, check }) {
   return new Promise(ok => {
+    opener = focusMark(main) || (dlg.open ? opener : null);
     if (dlg.open) dlg.close();
     dlg.innerHTML = out(h`<form method="dialog" novalidate><h2>${title}</h2>${body}<p class="err" role="alert"></p>
       <div class="bar end">${buttons.map(b => h`<button class="btn ${b.kind || ''}" type="${b.kind === 'main' ? 'submit' : 'button'}" data-b="${b.id}">${b.label}</button>`)}</div></form>`);
     const f = dlg.querySelector('form'); let done = false;
-    const end = r => { if (done) return; done = true; dlg.onclose = null; dlg.close(); ok(r); };
+    const end = r => { if (done) return; done = true; dlg.onclose = null; dlg.close(); if (document.activeElement === document.body) refocus(main, opener); ok(r); };
     const press = async id => {
       const form = Object.fromEntries(new FormData(f));
       if (id !== 'cancel' && check) { const e = await check(form, id); if (e) { f.querySelector('.err').textContent = e; return; } }
@@ -75,60 +78,88 @@ function ask({ title, body = '', buttons, check }) {
 const CANCEL = { id: 'cancel', label: 'Cancel' };
 const confirmBox = async (title, body, yes, kind = 'main') => (await ask({ title, body: h`<p>${body}</p>`, buttons: [CANCEL, { id: 'yes', label: yes, kind }] })).id === 'yes';
 
-const hue = c => { let n = 7; for (const x of c.toLowerCase()) n = (n * 31 + x.codePointAt(0)) % 99991; return 45 + (n * 137) % 285; };
-const course = c => h`<span class="course"><span class="dot" style="background:hsl(${hue(c || '')} 55% 48%)"></span>${c || 'No course'}</span>`;
+const slot = c => slots.get(c) || 'c0';
+const course = c => h`<span class="course ${slot(c)}"><span class="dot"></span>${c || 'No course'}</span>`;
+const ic = (d, solid) => h`<svg class="ic ${solid ? 'solid' : ''}" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const PLAY = 'M8 5.2v13.6a.8.8 0 0 0 1.2.7l10.600-6.800a.8.8 0 0 0 0-1.400L9.200 4.500A.8.8 0 0 0 8 5.200', PAUSE = 'M7 5h3.500v14H7zM13.500 5H17v14h-3.500z', UP = 'M12 19V5M6 11l6-6 6 6', DOWN = 'M12 5v14M6 13l6 6 6-6', CLOCK = 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2';
 const when = (t, v) => { const s = v.startedOf(t), f = M.finOf(t); return s == null && f == null ? '' : `${s != null ? T.stamp(s) : 'start missing'} to ${f != null ? (s != null && T.dayOf(s) === T.dayOf(f) ? T.hm(f) : T.stamp(f)) : 'not finished'}`; };
 const field = (label, name, attrs) => h`<label class="f">${label}<input name="${name}" ${new Raw(attrs)}></label>`;
 const val = s => `value="${esc(s ?? '')}"`;
 const courseField = (v, cur) => h`${field('Course', 'course', `list="cl" autocomplete="off" ${val(cur)}`)}<datalist id="cl">${v.courses().map(c => h`<option value="${c}">`)}</datalist>`;
 // ---------- screens ----------
-const ICONS = { today: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2', plan: 'M4 6h16M4 12h16M4 18h10', problems: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3', stats: 'M5 20V11M12 20V4M19 20v-6', data: 'M12 3v11M8 10l4 4 4-4M4 17v4h16v-4' };
-const TABS = [['today', 'Today'], ['plan', 'Plan'], ['problems', 'Problems'], ['stats', 'Stats'], ['data', 'Data']];
-function render() {
+const ICONS = { today: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2', week: 'M5 5h14v15H5zM5 10h14M9 3v4M15 3v4', plan: 'M10 6h10M10 12h10M10 18h10M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2', problems: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3', stats: 'M5 20V11M12 20V4M19 20v-6', data: 'M12 3v11M8 10l4 4 4-4M4 17v4h16v-4' };
+const TABS = [['today', 'Today'], ['week', 'Week'], ['plan', 'Plan'], ['problems', 'Problems'], ['stats', 'Stats'], ['data', 'Data']];
+/** dir: which side a new screen comes from. Left out, it follows the order of the tabs. */
+function render(dir = 0) {
   if (!store) return;
-  if (!TABS.some(t => t[0] === tab)) tab = 'today';
-  const v = V(); lastDay = v.today;
-  $('#nav').innerHTML = out(TABS.map(([id, n]) => h`<button data-a="tab" data-id="${id}" ${tab === id ? new Raw('aria-current="page"') : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id]}"/></svg>${n}</button>`));
+  const at = id => TABS.findIndex(t => t[0] === id), nav = $('#nav');
+  if (at(tab) < 0) tab = 'today';
+  const v = V(); lastDay = v.today; slots = courseSlots(v.courses());
+  if (!nav.children.length) nav.innerHTML = out(h`<i></i>${TABS.map(([id, n]) => h`<button data-a="tab" data-id="${id}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id]}"/></svg>${n}</button>`)}`);
+  nav.style.setProperty('--i', at(tab));
+  for (const b of nav.querySelectorAll('button')) b.toggleAttribute('aria-current', b.dataset.id === tab) && b.setAttribute('aria-current', 'page');
+  if (shown && shown !== tab) dir = at(tab) - at(shown);
+  const was = shown === tab && !dir ? snapshot(main) : null, mark = focusMark(main);
   const open = new Set([...main.querySelectorAll('details[open]')].map(d => d.id));
-  main.innerHTML = out({ today, plan, problems, stats, data }[tab](v));
+  main.dataset.tab = shown = tab;
+  main.innerHTML = out({ today, week, plan, problems, stats, data }[tab](v));
   for (const d of main.querySelectorAll('details')) if (open.has(d.id)) d.open = true;
-  tick();
+  tick(); refocus(main, mark);
+  if (was) settle(main, was); else enter(main, dir);
 }
+const week = v => weekHtml(v, weekAt || weekStart(v.today), { slot, hours });
 let queued = false;
 const refresh = () => { if (!queued) { queued = true; queueMicrotask(() => { queued = false; render(); }); } };
 const syncText = () => { const s = store.status(); return h`<span class="small ${s.level === 'ok' ? 'muted' : 'warn'}" data-sync>${s.text}</span>`; };
 
+const sumEst = l => l.reduce((a, t) => a + (t.isExam ? 0 : t.est || 0), 0);
+const plannedOn = (v, day) => sumEst(v.tasks.filter(t => t.date === day));
 function today(v) {
   const cur = v.current(), list = v.tasks.filter(t => t.date === v.today), late = v.tasks.filter(t => t.date && t.date < v.today && !t.done);
   const nodate = v.tasks.filter(t => !t.date && !t.done);
   const byDone = l => [...l.filter(t => !t.done), ...l.filter(t => t.done)];
-  return h`<div class="head"><h1>${T.dayName(v.today, v.today)}</h1>${syncText()}</div>
-    ${questions(v)}${breakNote(v)}
-    ${cur ? hero(v, cur) : h`<section class="card hero"><h2>Nothing is running</h2><p class="muted">Tap Start on a task below.</p></section>`}
-    <p class="muted">Worked today: <span class="num" data-live="today"></span></p>
-    ${late.length ? h`<h2 class="red">Overdue</h2><div class="list">${late.map(t => taskRow(v, t, cur))}</div>` : ''}
-    <h2>Today</h2>${list.length ? h`<div class="list">${byDone(list).map(t => taskRow(v, t, cur))}</div>` : h`<p class="muted">No tasks today. Add one, or import your plan from the Data screen.</p>`}
-    ${nodate.length ? h`<h2>No date</h2><div class="list">${nodate.map(t => taskRow(v, t, cur))}</div>` : ''}
-    <p><button class="btn" data-a="add" data-date="${v.today}">Add task</button></p>`;
+  const rows = (id, l) => h`<div class="list" data-list="${id}">${l.map(t => taskRow(v, t, cur))}</div>`;
+  return h`<div class="head date"><h1>${T.dayName(v.today, v.today)}</h1>${syncText()}</div>
+    <div class="cols"><div>${dayLine(v, list)}
+    ${cur ? hero(v, cur) : h`<section class="card hero empty"><h2>Nothing is running</h2><p class="muted">Press play on a task to start its timer.</p></section>`}
+    ${breakNote(v)}${questions(v)}</div>
+    <div>${late.length ? h`<h2 class="red">Overdue</h2>${rows('late', late)}` : ''}
+    <h2>Today</h2>${list.length ? rows('today', byDone(list)) : h`<p class="muted">No tasks today. Add one, or import your plan from the Data screen.</p>`}
+    ${nodate.length ? h`<h2>No date</h2>${rows('nodate', nodate)}` : ''}
+    <p style="margin-top:14px"><button class="btn main" data-a="add" data-date="${v.today}">Add task</button></p></div></div>`;
 }
+/** Work done today against the hours planned for today, split by course. */
+function dayLine(v, list) {
+  const plan = plannedOn(v, v.today), n = list.filter(t => !t.isExam), parts = dayParts(v);
+  return h`<section class="day"><div class="day-line"><span><b class="num" data-live="today"></b> <span class="muted">${plan ? `worked of ${hours(plan)} planned` : 'worked today'}</span></span>${n.length ? h`<span class="muted small">${n.filter(t => t.done).length} of ${n.length} done</span>` : ''}</div>
+    ${plan ? h`<div class="meter" aria-hidden="true">${parts.map(([c, w]) => h`<i class="${slot(c)}" data-bar="day:${c}" data-live="day" data-id="${c}" style="width:${w}%"></i>`)}</div>` : ''}</section>`;
+}
+function dayParts(v) {
+  const d = v.days().get(v.today), all = Math.max(plannedOn(v, v.today) * 3600e3, d?.ms || 0);
+  return d ? [...d.courses].map(([c, ms]) => [c, Math.round(ms / all * 1000) / 10]) : [];
+}
+const taskPct = (v, t) => t.est ? Math.min(100, Math.round((v.work(t).ms || 0) / (t.est * 3600e3) * 1000) / 10) : 0;
+const taskLeft = (v, t) => { const ms = t.est * 3600e3 - (v.work(t).ms || 0); return ms >= 0 ? `${T.dur(ms)} left of ${hours(t.est)}` : `${T.dur(-ms)} over ${hours(t.est)}`; };
 function hero(v, t) {
   const run = v.running?.taskId === t.id, p = v.openProblem(t.id), last = v.problems.find(x => x.taskId === t.id && x.timed && !v.isOpen(x));
-  return h`<section class="card hero ${run ? 'on' : ''}">${course(t.course)}<h2>${t.title}</h2>
+  const name = x => `${x.source || 'Problem'}${x.number ? `, problem ${x.number}` : ''}`;
+  return h`<section class="card hero ${slot(t.course)} ${run ? 'on' : ''}" data-task="${t.id}">${course(t.course)}<h2>${t.title}</h2>
     <div class="time" data-live="task" data-id="${t.id}" role="timer"></div>
-    <p class="muted">${run ? `Running since ${T.hm(v.running.start)}` : `Paused${M.lastEnd(v, t.id) != null ? ` at ${T.hm(M.lastEnd(v, t.id))}` : ''}`}${t.est != null ? `, estimate ${hours(t.est)}` : ''}</p>
-    <div class="big">${run ? h`<button class="btn main" data-a="pause">Pause</button>` : h`<button class="btn main" data-a="start" data-id="${t.id}">Resume</button>`}<button class="btn" data-a="done" data-id="${t.id}">Done</button></div>
-    <p><button class="btn sm" data-a="times" data-id="${t.id}">Adjust time</button></p>
+    ${t.est ? h`<div class="meter" aria-hidden="true"><i data-bar="task:${t.id}" data-live="pct" data-id="${t.id}" style="width:${taskPct(v, t)}%"></i></div>` : ''}
+    <p class="hero-foot small muted"><span>${run ? h`<i class="live"></i>Running since ${T.hm(v.running.start)}` : `Paused${M.lastEnd(v, t.id) != null ? ` at ${T.hm(M.lastEnd(v, t.id))}` : ''}`}</span>${t.est ? h`<span class="num" data-live="left" data-id="${t.id}"></span>` : ''}</p>
+    <div class="big">${run ? h`<button class="btn main" data-a="pause">Pause</button>` : h`<button class="btn main" data-a="start" data-id="${t.id}">Resume</button>`}<button class="btn" data-a="done" data-id="${t.id}">Done</button><button class="btn icon-btn" data-a="times" data-id="${t.id}" aria-label="Adjust time" title="Adjust time">${ic(CLOCK)}</button></div>
     <div class="prob">${p
-      ? h`<div class="bar"><b class="grow">${p.source || 'Problem'}${p.number ? `, problem ${p.number}` : ''}</b><span class="num" data-live="prob" data-id="${p.id}"></span><button class="btn sm" data-a="editprob" data-id="${p.id}">Edit</button></div>`
-      : last ? h`<div class="bar"><span class="grow muted">Last: ${last.source || 'Problem'}${last.number ? `, problem ${last.number}` : ''}</span><button class="btn sm" data-a="where" data-id="${last.id}">Where the time went</button></div>` : h`<span class="muted">No problem being timed.</span>`}
-      <div class="big"><button class="btn" data-a="next" data-id="${t.id}">${p || last ? 'Next problem' : 'First problem'}</button><button class="btn" data-a="endprob" data-id="${t.id}" ${p ? '' : new Raw('disabled')}>Finish problem</button></div></div></section>`;
+      ? h`<span class="grow"><b>${name(p)}</b><br><span class="num muted" data-live="prob" data-id="${p.id}"></span></span><button class="btn sm" data-a="editprob" data-id="${p.id}">Edit</button><button class="btn sm" data-a="endprob" data-id="${t.id}">Finish problem</button><button class="btn sm" data-a="next" data-id="${t.id}">Next problem</button>`
+      : last ? h`<span class="grow muted small">Last: ${name(last)}</span><button class="btn sm" data-a="where" data-id="${last.id}">Where the time went</button><button class="btn sm" data-a="next" data-id="${t.id}">Next problem</button>`
+        : h`<span class="grow muted small">No problem being timed</span><button class="btn sm" data-a="next" data-id="${t.id}">First problem</button>`}</div></section>`;
 }
+const rowStart = (t) => h`<div class="row ${t.isExam ? 'exam' : ''} ${t.done ? 'done' : ''}" data-flip="${t.id}"><input type="checkbox" class="check" data-a="tick" data-id="${t.id}" ${t.done ? new Raw('checked') : ''} aria-label="Done: ${t.title}">`;
+const rowTitle = t => h`<button class="title" data-a="edit" data-id="${t.id}"><span>${t.title}</span></button>`;
 function taskRow(v, t, cur) {
-  const w = v.work(t), run = v.running?.taskId === t.id;
-  return h`<div class="row ${t.isExam ? 'exam' : ''} ${t.done ? 'done' : ''}">
-    <input type="checkbox" class="check" data-a="tick" data-id="${t.id}" ${t.done ? new Raw('checked') : ''} aria-label="Done: ${t.title}">
-    <div class="grow"><button class="title" data-a="edit" data-id="${t.id}">${t.title}</button><span class="small">${course(t.course)} <span class="muted">${t.date && t.date < v.today && !t.done ? `${T.dayName(t.date, v.today)}, ` : ''}${t.est != null ? hours(t.est) : t.isExam ? '' : 'no estimate'}${w.ms ? `, worked ${T.dur(w.ms)}` : ''}</span></span></div>
-    ${t.done || t.isExam ? '' : run ? h`<button class="btn sm main" data-a="pause">Pause</button>` : h`<button class="btn sm" data-a="start" data-id="${t.id}">${v.ivs(t.id).length ? 'Resume' : 'Start'}</button>`}</div>`;
+  const w = v.work(t), run = v.running?.taskId === t.id, verb = v.ivs(t.id).length ? 'Resume' : 'Start';
+  return h`${rowStart(t)}
+    <div class="grow">${rowTitle(t)}<span class="small">${course(t.course)} <span class="muted">${t.date && t.date < v.today && !t.done ? `${T.dayName(t.date, v.today)}, ` : ''}${t.est != null ? hours(t.est) : t.isExam ? '' : 'no estimate'}${w.ms ? `, worked ${T.dur(w.ms)}` : ''}</span></span></div>
+    ${t.done || t.isExam ? '' : run ? h`<button class="go on" data-a="pause" aria-label="Pause: ${t.title}" title="Pause">${ic(PAUSE, true)}</button>` : h`<button class="go" data-a="start" data-id="${t.id}" aria-label="${verb}: ${t.title}" title="${verb}">${ic(PLAY, true)}</button>`}</div>`;
 }
 function breakNote(v) {
   const a = M.advice(v); if (!a) return '';
@@ -151,20 +182,25 @@ function questions(v) {
 }
 const recName = r => r.title || `${r.source || 'Problem'}${r.number ? ` ${r.number}` : ''}`;
 
+/** More planned hours than this in one day is flagged. */
+const LONG_DAY = 10;
 function plan(v) {
   const groups = new Map(); for (const t of v.tasks) { const d = t.date || ''; if (!groups.has(d)) groups.set(d, []); groups.get(d).push(t); }
-  const old = [...groups].filter(([d, l]) => d && d < v.today && l.every(t => t.done)), rest = [...groups].filter(g => !old.includes(g));
-  const G = ([d, l]) => h`<h2 class="${d && d < v.today && l.some(t => !t.done) ? 'red' : ''}">${T.dayName(d, v.today)} <span class="muted small">${hours(l.filter(t => !t.done).reduce((a, t) => a + (t.est || 0), 0))} left</span></h2><div class="list plan">${l.map((t, i) => planRow(v, t, i, l.length))}</div>`;
+  const all = [...groups], old = all.filter(([d, l]) => d && d < v.today && l.every(t => t.done)), rest = all.filter(g => !old.includes(g));
+  const G = ([d, l]) => {
+    const total = sumEst(l), left = sumEst(l.filter(t => !t.done)), late = d && d < v.today && l.some(t => !t.done);
+    return h`<h2 class="day-head"><span class="${late ? 'red' : ''}">${T.dayName(d, v.today)}</span>${total ? h`<span class="muted small">${!left ? `${hours(total)} planned, all done` : left === total ? `${hours(total)} planned` : `${hours(left)} left of ${hours(total)}`}</span>` : ''}${d >= v.today && left > LONG_DAY ? h`<span class="tag">Over ${LONG_DAY} h</span>` : ''}</h2><div class="list plan" data-list="${d || 'none'}">${l.map((t, i) => planRow(v, t, i, l.length))}</div>`;
+  };
   return h`<div class="head"><h1>Plan</h1><button class="btn main" data-a="add" data-date="${v.today}">Add task</button></div>
     <p class="muted">${hours(M.stats(v).hoursLeft)} left in total</p>
     ${old.length ? h`<details id="old"><summary>${old.length} finished ${old.length === 1 ? 'day' : 'days'}</summary>${old.map(G)}</details>` : ''}
-    ${rest.length ? rest.map(G) : h`<p class="muted">Nothing planned yet. Import your sheet from the Data screen, or add a task.</p>`}`;
+    ${rest.length ? rest.map(G) : old.length ? h`<p class="muted">Everything planned is done.</p>` : h`<p class="muted">Nothing planned yet. Import your sheet from the Data screen, or add a task.</p>`}`;
 }
 function planRow(v, t, i, n) {
   const w = v.work(t);
-  return h`<div class="row ${t.isExam ? 'exam' : ''} ${t.done ? 'done' : ''}"><input type="checkbox" class="check" data-a="tick" data-id="${t.id}" ${t.done ? new Raw('checked') : ''} aria-label="Done: ${t.title}">
-    <div class="grow"><button class="title" data-a="edit" data-id="${t.id}">${t.title}</button><span class="small">${course(t.course)} <button class="est" data-a="est" data-id="${t.id}">${t.est != null ? hours(t.est) : 'add estimate'}</button>${w.ms ? h` <span class="muted">worked ${T.dur(w.ms)}</span>` : ''}</span></div>
-    <div class="tools"><button class="icon" data-a="up" data-id="${t.id}" aria-label="Move up" ${i ? '' : new Raw('disabled')}>↑</button><button class="icon" data-a="down" data-id="${t.id}" aria-label="Move down" ${i < n - 1 ? '' : new Raw('disabled')}>↓</button><button class="btn sm" data-a="move" data-id="${t.id}">Move</button></div></div>`;
+  return h`${rowStart(t)}
+    <div class="grow">${rowTitle(t)}<span class="small meta">${course(t.course)} <button class="est" data-a="est" data-id="${t.id}">${t.est != null ? hours(t.est) : 'add estimate'}</button>${w.ms ? h` <span class="muted">worked ${T.dur(w.ms)}</span>` : ''}</span></div>
+    <div class="tools"><button class="icon" data-a="up" data-id="${t.id}" aria-label="Move up" ${i ? '' : new Raw('disabled')}>${ic(UP)}</button><button class="icon" data-a="down" data-id="${t.id}" aria-label="Move down" ${i < n - 1 ? '' : new Raw('disabled')}>${ic(DOWN)}</button><button class="btn sm" data-a="move" data-id="${t.id}" aria-label="Move to another day" title="Move to another day">${ic(ICONS.week)}<span>Move</span></button></div></div>`;
 }
 
 function problems(v) {
@@ -238,7 +274,7 @@ function preview(v) {
     ${p.deletes.length ? h`<div class="card"><h3 class="red">Delete (${p.deletes.length})</h3>${p.deletes.map((d, i) => h`<div class="chg">${cb(`deletes.${i}`, d.on, h`${d.label} <span class="muted">${d.date}</span><br><span class="small red">${d.note}</span>`)}</div>`)}</div>` : ''}
     ${p.changes.length ? h`<div class="card"><h3>Change (${p.changes.length})</h3>${kept ? h`<p class="small muted">Unticked lines keep what is in the app. Tick one to use the file instead.</p>` : ''}${p.changes.map((c, i) => h`<div class="chg"><b>${c.label}</b> <span class="muted small">${c.date}</span>${c.fields.map((f, j) => cb(`changes.${i}.${j}`, f.on, h`${f.label}: <s>${shown(f, f.from)}</s> to <b>${shown(f, f.to)}</b>${f.note && h`<br><span class="small warn">${f.note}</span>`}`))}</div>`)}</div>` : ''}
     ${p.adds.length ? h`<div class="card"><h3>Add (${p.adds.filter(a => a.on).length} of ${p.adds.length} ticked)</h3>${p.adds.map((a, i) => h`<div class="chg">${cb(`adds.${i}`, a.on, h`<b>${a.label}</b>${a.note && h`<br><span class="small warn">${a.note}</span>`}<br><span class="small muted">${a.fields.filter(f => f.on && !['title', 'course', 'order', 'source', 'number'].includes(f.key)).map(f => `${f.label} ${shown(f, f.to)}`).join(', ')}</span>`)}</div>`)}</div>` : ''}
-    <div class="bar end card" style="position:sticky;bottom:calc(70px + env(safe-area-inset-bottom))"><button class="btn" data-a="impcancel">Cancel</button><button class="btn main" data-a="impapply" ${total ? '' : new Raw('disabled')}>Apply ${total} ${total === 1 ? 'row' : 'rows'}</button></div>`;
+    <div class="bar end card stick"><button class="btn" data-a="impcancel">Cancel</button><button class="btn main" data-a="impapply" ${total ? '' : new Raw('disabled')}>Apply ${total} ${total === 1 ? 'row' : 'rows'}</button></div>`;
 }
 
 // ---------- live numbers ----------
@@ -246,10 +282,16 @@ function tick() {
   if (!store) return;
   const v = V();
   if (v.today !== lastDay) return dlg.open ? null : render();
+  const task = id => v.db.tasks.get(id) || {}, parts = new Map(dayParts(v));
+  const live = {
+    today: () => T.dur(v.workedOn(v.today)), task: id => T.clock(v.work(task(id)).ms || 0), left: id => taskLeft(v, task(id)),
+    prob: id => T.clock(v.problemWork(v.db.problems.get(id) || {}) || 0),
+  };
   for (const el of main.querySelectorAll('[data-live]')) {
     const k = el.dataset.live, id = el.dataset.id;
-    const s = k === 'today' ? T.dur(v.workedOn(v.today)) : k === 'task' ? T.clock(v.work(v.db.tasks.get(id) || {}).ms || 0) : T.clock(v.problemWork(v.db.problems.get(id) || {}) || 0);
-    if (el.textContent !== s) el.textContent = s;
+    if (k === 'pct') el.style.width = `${taskPct(v, task(id))}%`;
+    else if (k === 'day') el.style.width = `${parts.get(id) || 0}%`;
+    else { const s = live[k](id); if (el.textContent !== s) el.textContent = s; }
   }
   const y = main.querySelector('[data-sync]'); if (y) { const s = store.status(); y.textContent = s.text; y.className = `small ${s.level === 'ok' ? 'muted' : 'warn'}`; }
   document.title = v.running && v.db.tasks.has(v.running.taskId) ? `${T.clock(v.work(v.db.tasks.get(v.running.taskId)).ms)} Study tracker` : 'Study tracker';
@@ -397,6 +439,10 @@ async function okToStart(v, t) {
 const task = id => store.db.tasks.get(id);
 const act = {
   tab(d) { if (tab !== d.id) { tab = d.id; history.replaceState(null, '', '#' + tab); scrollTo(0, 0); } render(); },
+  week(d) {
+    const now = weekStart(V().today), from = weekAt || now, to = +d.n ? T.addDays(from, 7 * d.n) : now;
+    weekAt = to === now ? '' : to; render(to > from ? 1 : -1);
+  },
   async start(d) {
     const from = await okToStart(V(), task(d.id)); if (from === null) return;
     const v = V(); await apply(M.startOps(v, task(d.id), v.now, dev, from ?? v.now)); navigator.storage?.persist?.();

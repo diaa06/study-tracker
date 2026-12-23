@@ -5,18 +5,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Study tracker</title>
 <meta name="description" content="A study timer, plan and problem log">
-<meta name="theme-color" content="#f4f6f5" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#121716" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f2f2f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Study">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="week.css">
 </head>
 <body>
 <nav id="nav" aria-label="Screens"></nav>
-<main id="main"><p class="muted pad">Opening your data</p></main>
+<main id="main" tabindex="-1"><p class="muted pad">Opening your data</p></main>
 <div id="toast" role="status" aria-live="polite"></div>
 <dialog id="dlg"></dialog>
 <noscript>This app needs JavaScript.</noscript>
@@ -31,7 +32,7 @@ async function loadFailed() {
   if (location.protocol === 'file:') return say('Open the app from its web address', [
     'This page was opened as a file on your computer. Browsers do not let the app run that way.',
     'Use your GitHub Pages address (https://USERNAME.github.io/study-tracker/), or on this laptop start tools\\serve.ps1 and open http://localhost:8123/app/.']);
-  var files = ['js/app.js', 'js/time.js', 'js/model.js', 'js/store.js', 'js/sheets.js', 'js/edit.js', 'js/html.js', 'js/picker.js', 'js/config.js', 'vendor/firebase-app.js', 'vendor/firebase-auth.js', 'vendor/firebase-firestore.js', 'vendor/xlsx.full.min.js'];
+  var files = ['js/app.js', 'js/time.js', 'js/model.js', 'js/store.js', 'js/sheets.js', 'js/edit.js', 'js/html.js', 'js/picker.js', 'js/look.js', 'js/week.js', 'js/config.js', 'vendor/firebase-app.js', 'vendor/firebase-auth.js', 'vendor/firebase-firestore.js', 'vendor/xlsx.full.min.js'];
   var found = await Promise.all(files.map(function (f) { return fetch(f, { cache: 'no-store' }).then(function (r) { return r.ok; }, function () { return null; }); }));
   var missing = files.filter(function (f, i) { return found[i] === false; });
   if (missing.length) return say('Some app files are missing', ['The website does not have: ' + missing.join(', ') + '.',

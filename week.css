@@ -1,0 +1,55 @@
+/* Week screen. Colours come from the app variables; --c is set by the course slot class. */
+.wk-sum { margin: 10px 0; color: var(--muted); }
+.wk-sum strong { color: var(--ink); font-size: 1.8rem; line-height: 1.15; letter-spacing: -.02em; margin-right: 2px; }
+.wk-sum span { display: block; font-size: .9rem; }
+
+.wk-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; list-style: none; margin: 0 0 12px; padding: 0; font-size: .86rem; color: var(--ink); }
+.wk-legend li { overflow-wrap: anywhere; }
+.wk-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: var(--c, var(--muted)); }
+
+.wk.card { padding: 4px 0; overflow: hidden; }
+.wk-axis, .wk-day > summary { display: grid; grid-template-columns: 46px minmax(0, 1fr) 74px; column-gap: 8px; align-items: center; padding: 0 8px; }
+.wk-hours { grid-column: 2; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); font-size: .7rem; line-height: 2; color: var(--muted); white-space: nowrap; }
+
+.wk-day { border-top: 1px solid var(--line); }
+.wk-day > summary { min-height: 52px; padding-block: 6px; font-weight: 400; list-style: none; cursor: pointer; }
+.wk-day > summary::-webkit-details-marker { display: none; }
+.wk-day > summary:hover { background: var(--soft); }
+.wk-day > summary:focus-visible { outline-offset: -3px; }
+.wk-label { font-size: .84rem; line-height: 1.2; }
+.wk-dom { display: block; color: var(--muted); font-size: .76rem; }
+.wk-day.today .wk-label { font-weight: 700; }
+.wk-label .exam-tag { display: inline-block; color: var(--red); font-size: .7rem; font-weight: 700; }
+
+.wk-track { position: relative; display: block; height: 26px; border-radius: 7px; overflow: hidden;
+  background-color: var(--soft);
+  background-image: linear-gradient(var(--line), var(--line)), linear-gradient(var(--line), var(--line)), linear-gradient(var(--line), var(--line));
+  background-position: 25% 0, 50% 0, 75% 0; background-size: 1px 100%; background-repeat: no-repeat; }
+.wk-day > summary:hover .wk-track { background-color: var(--card); }
+.wk-seg { position: absolute; top: 0; bottom: 0; min-width: 3px; border-radius: 4px; background: var(--c, var(--muted)); box-shadow: -1px 0 var(--card), 1px 0 var(--card); }
+.wk-now { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--ink); }
+
+.wk-val { text-align: right; font-variant-numeric: tabular-nums; font-size: .86rem; line-height: 1.25; }
+.wk-val small { display: block; font-size: .74rem; }
+
+.wk-body { padding: 4px 12px 10px; }
+.wk-body .title { min-height: 40px; padding: 6px 0; cursor: pointer; }
+.wk-body .title.done .wk-name { color: var(--muted); text-decoration: line-through; }
+.wk-body .title.exam .wk-name { color: var(--red); font-weight: 700; }
+.wk-times { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); color: var(--muted); overflow-wrap: anywhere; }
+
+@media (max-width: 560px) {
+  .wk-track { height: 22px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  main.enter .wk-seg { animation: wk-wipe 500ms var(--ease) backwards; }
+  /* The axis row is the first child, so the days are children 2 to 8. */
+  main.enter .wk-day:nth-child(3) .wk-seg { animation-delay: 40ms; }
+  main.enter .wk-day:nth-child(4) .wk-seg { animation-delay: 80ms; }
+  main.enter .wk-day:nth-child(5) .wk-seg { animation-delay: 120ms; }
+  main.enter .wk-day:nth-child(6) .wk-seg { animation-delay: 160ms; }
+  main.enter .wk-day:nth-child(7) .wk-seg { animation-delay: 200ms; }
+  main.enter .wk-day:nth-child(8) .wk-seg { animation-delay: 240ms; }
+  @keyframes wk-wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+}
