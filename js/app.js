@@ -1,14 +1,13 @@
 import * as T from './time.js';
 import * as M from './model.js';
 import * as S from './sheets.js';
+import * as E from './edit.js';
+import { Raw, esc, out, h } from './html.js';
+import { pickerHtml, readPicker } from './picker.js';
 import { localStore, cloudStore, firebase } from './store.js';
 import { firebaseConfig } from './config.js';
 
 // ---------- small helpers ----------
-class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const out = v => v instanceof Raw ? v.s : Array.isArray(v) ? v.map(out).join('') : v == null || v === false ? '' : esc(v);
-const h = (st, ...vs) => new Raw(st.reduce((a, s, i) => a + out(vs[i - 1]) + s));
 const $ = s => document.querySelector(s);
 const main = $('#main'), dlg = $('#dlg');
 
@@ -27,6 +26,15 @@ Rules:
 - Keep both sheets and all headers.
 - New course names are allowed. Spell existing course names exactly as in the file.
 - Return an .xlsx file.
+Planning rules, unless I say otherwise:
+- Never remove, shorten or merge a task without asking me first.
+- Put a lecture before the sheet or tutorial that goes with it.
+- Finish new material before revision, and write the rules for a topic before starting new lectures.
+- Keep every past final. Skip only questions on topics that were not covered.
+- Allow more time for a first pass than for a review.
+- Some days can take 9 to 10 hours. Put the hardest work first, and lighter work after about 4 hours.
+- If anything is unclear or missing, ask me. Do not assume.
+- At the end, list what you changed and the hours planned for each day.
 
 My changes:`;
 let store, fb, tab = location.hash.slice(1) || 'today', filt = { course: '', source: '' }, imp = null, statCourse = '', lastDay = '';
@@ -70,20 +78,9 @@ const confirmBox = async (title, body, yes, kind = 'main') => (await ask({ title
 const hue = c => { let n = 7; for (const x of c.toLowerCase()) n = (n * 31 + x.codePointAt(0)) % 99991; return 45 + (n * 137) % 285; };
 const course = c => h`<span class="course"><span class="dot" style="background:hsl(${hue(c || '')} 55% 48%)"></span>${c || 'No course'}</span>`;
 const when = (t, v) => { const s = v.startedOf(t), f = M.finOf(t); return s == null && f == null ? '' : `${s != null ? T.stamp(s) : 'start missing'} to ${f != null ? (s != null && T.dayOf(s) === T.dayOf(f) ? T.hm(f) : T.stamp(f)) : 'not finished'}`; };
-const dt = ms => ms == null ? '' : T.stamp(ms).replace(' ', 'T');
 const field = (label, name, attrs) => h`<label class="f">${label}<input name="${name}" ${new Raw(attrs)}></label>`;
 const val = s => `value="${esc(s ?? '')}"`;
 const courseField = (v, cur) => h`${field('Course', 'course', `list="cl" autocomplete="off" ${val(cur)}`)}<datalist id="cl">${v.courses().map(c => h`<option value="${c}">`)}</datalist>`;
-/** Read a datetime-local field as Cairo time. Unchanged fields keep their exact original value. */
-function readTime(str, orig, what) {
-  if (!str) return { ms: null };
-  if (orig != null && str.slice(0, 16) === dt(orig)) return { ms: orig };
-  const p = T.parseStamp(str);
-  if (!p) return { err: `${what}: that time does not exist in Cairo (clock change).` };
-  if (p.ms > Date.now() + 60e3) return { err: `${what} is in the future.` };
-  return { ms: p.ms };
-}
-
 // ---------- screens ----------
 const ICONS = { today: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2', plan: 'M4 6h16M4 12h16M4 18h10', problems: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3', stats: 'M5 20V11M12 20V4M19 20v-6', data: 'M12 3v11M8 10l4 4 4-4M4 17v4h16v-4' };
 const TABS = [['today', 'Today'], ['plan', 'Plan'], ['problems', 'Problems'], ['stats', 'Stats'], ['data', 'Data']];
@@ -120,6 +117,7 @@ function hero(v, t) {
     <div class="time" data-live="task" data-id="${t.id}" role="timer"></div>
     <p class="muted">${run ? `Running since ${T.hm(v.running.start)}` : `Paused${M.lastEnd(v, t.id) != null ? ` at ${T.hm(M.lastEnd(v, t.id))}` : ''}`}${t.est != null ? `, estimate ${hours(t.est)}` : ''}</p>
     <div class="big">${run ? h`<button class="btn main" data-a="pause">Pause</button>` : h`<button class="btn main" data-a="start" data-id="${t.id}">Resume</button>`}<button class="btn" data-a="done" data-id="${t.id}">Done</button></div>
+    <p><button class="btn sm" data-a="times" data-id="${t.id}">Adjust time</button></p>
     <div class="prob">${p
       ? h`<div class="bar"><b class="grow">${p.source || 'Problem'}${p.number ? `, problem ${p.number}` : ''}</b><span class="num" data-live="prob" data-id="${p.id}"></span><button class="btn sm" data-a="editprob" data-id="${p.id}">Edit</button></div>`
       : last ? h`<div class="bar"><span class="grow muted">Last: ${last.source || 'Problem'}${last.number ? `, problem ${last.number}` : ''}</span><button class="btn sm" data-a="where" data-id="${last.id}">Where the time went</button></div>` : h`<span class="muted">No problem being timed.</span>`}
@@ -144,9 +142,9 @@ function questions(v) {
   const items = l.map(q => {
     if (q.kind === 'twoOpen') return h`<div class="q"><span>Two timers are running. Which one is right?</span><div class="bar">${q.ivs.map(i => h`<button class="btn sm" data-a="keeprun" data-id="${i.id}">${nm(i.taskId)}, since ${T.hm(i.start)}</button>`)}</div></div>`;
     if (q.kind === 'endConflict' || q.kind === 'finConflict') { const r = q.iv || q.r, c = q.iv ? 'intervals' : q.c; return h`<div class="q"><span>Your devices recorded different ${q.iv ? 'pause' : 'finish'} times for “${q.iv ? nm(q.iv.taskId) : recName(r)}”. Which is right?</span><div class="bar">${q.options.map(([d, ms]) => h`<button class="btn sm" data-a="pick" data-c="${c}" data-id="${r.id}" data-ms="${ms}">${M.deviceName(d)}: ${T.stamp(ms)}</button>`)}</div></div>`; }
-    if (q.kind === 'unknownEnd') return h`<div class="q"><span>“${nm(q.iv.taskId)}” started ${T.stamp(q.iv.start)} but its stop time is missing.</span><div class="bar"><button class="btn sm" data-a="edit" data-id="${q.iv.taskId}">Fill in</button></div></div>`;
-    if (q.kind === 'overlap') return h`<div class="q"><span>“${q.a.task.title}” and “${q.b.task.title}” overlap by ${T.dur(q.ms)} on ${T.dayName(T.dayOf(q.b.s))}, so that time counts twice.</span><div class="bar"><button class="btn sm" data-a="edit" data-id="${q.a.task.id}">Edit first</button><button class="btn sm" data-a="edit" data-id="${q.b.task.id}">Edit second</button><button class="btn sm" data-a="okwith" data-c="${q.b.c}" data-id="${q.b.r.id}" data-other="${q.a.r.id}">Both are right</button></div></div>`;
-    return h`<div class="q"><span>“${recName(q.r)}” ${q.what}.</span><div class="bar"><button class="btn sm" data-a="${q.c === 'tasks' ? 'edit' : 'editprob'}" data-id="${q.r.id}">Fix</button><button class="btn sm" data-a="leave" data-c="${q.c}" data-id="${q.r.id}">Leave as is</button></div></div>`;
+    if (q.kind === 'unknownEnd') return h`<div class="q"><span>“${nm(q.iv.taskId)}” started ${T.stamp(q.iv.start)} but its stop time is missing.</span><div class="bar"><button class="btn sm" data-a="times" data-id="${q.iv.taskId}">Fill in</button></div></div>`;
+    if (q.kind === 'overlap') return h`<div class="q"><span>“${q.a.task.title}” and “${q.b.task.title}” overlap by ${T.dur(q.ms)} on ${T.dayName(T.dayOf(q.b.s))}, so that time counts twice.</span><div class="bar"><button class="btn sm" data-a="times" data-id="${q.a.task.id}">Adjust first</button><button class="btn sm" data-a="times" data-id="${q.b.task.id}">Adjust second</button><button class="btn sm" data-a="okwith" data-c="${q.b.c}" data-id="${q.b.r.id}" data-other="${q.a.r.id}">Both are right</button></div></div>`;
+    return h`<div class="q"><span>“${recName(q.r)}” ${q.what}.</span><div class="bar"><button class="btn sm" data-a="${q.c === 'tasks' ? 'times' : 'editprob'}" data-id="${q.r.id}">Fix</button><button class="btn sm" data-a="leave" data-c="${q.c}" data-id="${q.r.id}">Leave as is</button></div></div>`;
   });
   const urgent = l.some(q => ['twoOpen', 'endConflict', 'finConflict'].includes(q.kind));
   return h`<div class="note">${urgent || l.length < 2 ? h`<b>Check ${l.length === 1 ? 'this time' : `these ${l.length} times`}</b>${items}` : h`<details id="qs"><summary>${l.length} recorded times to check</summary>${items}</details>`}</div>`;
@@ -185,19 +183,27 @@ function problems(v) {
 }
 
 function stats(v) {
-  const s = M.stats(v), diff = (est, act) => { const d = act - est * 3600e3; return Math.abs(d) < 30e3 ? 'on estimate' : d > 0 ? `${T.dur(d)} over` : `${T.dur(-d)} under`; };
+  const s = M.stats(v), pc = M.pace(v), hist = v.days(), diff = (est, act) => { const d = act - est * 3600e3; return Math.abs(d) < 30e3 ? 'on estimate' : d > 0 ? `${T.dur(d)} over` : `${T.dur(-d)} under`; };
   const rows = s.courses.filter(c => !statCourse || c.course === statCourse).flatMap(c => c.rows).reverse();
   return h`<h1>Stats</h1><div class="facts">
     <div class="card"><span class="muted">Hours left</span><strong>${hours(s.hoursLeft)}</strong>${s.noEstimate ? h`<span class="small muted">${s.noEstimate} open without an estimate</span>` : ''}</div>
     <div class="card"><span class="muted">Needed per day</span><strong>${s.perDay != null ? T.dur(s.perDay * 3600e3) : '–'}</strong><span class="small muted">${s.target ? s.days > 0 ? `over ${s.days} ${s.days === 1 ? 'day' : 'days'}, counting today and the target day` : 'the target date has passed' : 'set a target date'}</span></div>
-    <div class="card"><span class="muted">Worked today</span><strong data-live="today"></strong></div></div>
+    <div class="card"><span class="muted">Worked today</span><strong data-live="today"></strong></div>
+    <div class="card"><span class="muted">Your recent pace</span><strong>${pc ? T.dur(pc.perDay * 3600e3) : '–'}</strong><span class="small muted">${pc ? `a day, over the last ${pc.n === 1 ? 'full day' : `${pc.n} full days`}` : 'needs one full day of work'}</span></div></div>
+    ${pc?.short != null ? h`<p class="${pc.short > 0.05 ? 'warn' : 'muted'}">${pc.short > 0.05 ? `At this pace you would do about ${T.dur(pc.can * 3600e3)} by ${T.dayName(s.target)}, ${T.dur(pc.short * 3600e3)} short of the plan.` : `This pace is enough to finish the plan by ${T.dayName(s.target)}.`}</p>` : ''}
     <label class="f">Target date<input type="date" data-f="target" value="${s.target || ''}"></label>
+    <h2>Hours per day</h2><p class="small muted">A study day runs from 6 am to 6 am.</p>${histRows(v, hist)}
     <h2>By course</h2><p class="small muted">Estimate and actual compare finished tasks that have both.</p>
     <div class="card wrap"><table><tr><th>Course<th class="n">Left<th class="n">Estimate<th class="n">Actual<th class="n">Difference<th class="n">All work</tr>${s.courses.map(c => h`<tr><td>${course(c.course)}</td><td class="n">${hours(c.left)}</td><td class="n">${c.compared ? hours(c.estDone) : ''}</td><td class="n">${c.compared ? T.dur(c.actDone) : ''}</td><td class="n">${c.compared ? diff(c.estDone, c.actDone) : ''}</td><td class="n">${T.dur(c.act)}</td></tr>`)}</table></div>
     <h2>By task</h2><label class="f">Course<select data-f="stat"><option value="">All courses</option>${s.courses.map(c => h`<option ${c.course === statCourse ? new Raw('selected') : ''}>${c.course}</option>`)}</select></label>
     ${rows.length ? h`<div class="card wrap"><table><tr><th>Task<th class="n">Estimate<th class="n">Actual<th class="n">Difference</tr>${rows.map(({ t, ms, incomplete }) => h`<tr><td>${t.title}<br>${course(t.course)}</td><td class="n">${t.est != null ? hours(t.est) : ''}</td><td class="n">${ms != null ? T.dur(ms) : ''}${incomplete ? h`<br><span class="small warn">time missing</span>` : ''}</td><td class="n">${t.done && t.est != null && ms != null && !incomplete ? diff(t.est, ms) : t.done ? '' : 'in progress'}</td></tr>`)}</table></div>` : h`<p class="muted">No recorded work yet.</p>`}`;
 }
 
+function histRows(v, days) {
+  const first = [...days.keys()].sort()[0]; if (!first) return h`<p class="muted">No recorded work yet.</p>`;
+  const n = Math.min(14, T.daysBetween(first, v.today) + 1), list = Array.from({ length: Math.max(1, n) }, (_, i) => T.addDays(v.today, -i));
+  return h`<div class="card wrap"><table><tr><th>Day<th>Courses<th class="n">Worked</tr>${list.map(d => { const x = days.get(d); return h`<tr><td>${T.dayName(d, v.today)}</td><td class="small">${x ? [...x.courses].sort((a, b) => b[1] - a[1]).map(([c, ms]) => `${c} ${T.dur(ms)}`).join(', ') : ''}</td><td class="n">${T.dur(x?.ms || 0)}</td></tr>`; })}</table></div>`;
+}
 function data(v) {
   if (imp) return preview(v);
   const bs = [...v.db.backups.values()].sort((a, b) => b.at - a.at), lastExp = +localStorage.getItem('exported') || 0;
@@ -255,66 +261,89 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) tick
 // ---------- dialogs ----------
 async function taskDialog(t, date) {
   const v = V(), isNew = !t; t = t || { date, course: '', title: '', est: null, notes: '', fins: {} };
-  const ivs = isNew ? [] : v.ivs(t.id), fin = M.finOf(t);
-  const num = s => s === '' ? null : Number(s);
+  const num = s => s === '' ? null : Number(s), w = isNew ? null : v.work(t);
   const res = await ask({
     title: isNew ? 'Add task' : 'Edit task',
     body: h`${field('Task', 'title', val(t.title))}<div class="two">${field('Date', 'date', `type="date" ${val(t.date)}`)}${courseField(v, t.course)}${field('Estimated hours', 'est', `type="number" step="any" min="0" inputmode="decimal" ${val(t.est)}`)}</div>
       <label class="c"><input type="checkbox" name="isExam" ${t.isExam ? new Raw('checked') : ''}><span>Exam (shown in red)</span></label><label class="f">Notes<textarea name="notes" rows="2">${t.notes}</textarea></label>
-      ${isNew ? '' : h`<details id="times" open><summary>Recorded times (Cairo)</summary>
-        ${ivs.length ? h`<p class="small muted">Each line is one stretch between Start and Pause.</p>${ivs.map((iv, i) => { const st = M.endState(iv); return h`<div class="stretch"><div class="two">${field('From', `s${i}`, `type="datetime-local" ${val(dt(iv.start))}`)}${field(st === 'open' ? 'To (running)' : st === 'conflict' ? 'To (devices disagree)' : 'To', `e${i}`, `type="datetime-local" ${val(dt(M.endOf(iv)))}`)}</div><label class="c small"><input type="checkbox" name="x${i}"><span>Remove this stretch</span></label></div>`; })}` : h`<div class="two">${field('Started', 'started', `type="datetime-local" ${val(dt(t.started))}`)}${field('Break minutes', 'breakMin', `type="number" min="0" step="any" ${val(t.breakMin)}`)}</div>`}
-        ${field('Finished', 'fin', `type="datetime-local" ${val(dt(fin))}`)}
-        <details id="addst"><summary>Add a stretch of work</summary><div class="two">${field('From', 'ns', 'type="datetime-local"')}${field('To', 'ne', 'type="datetime-local"')}</div></details></details>`}`,
+      ${isNew ? '' : h`<div class="bar"><span class="grow">${w.ms != null ? h`<b>${T.dur(w.ms)} worked</b><br><span class="small muted">${when(t, v)}</span>` : h`<span class="muted">${w.incomplete ? 'A recorded time is missing' : 'No time recorded'}</span>`}</span><button type="button" class="btn sm" data-b="times">Adjust time</button></div>`}`,
     buttons: [...(isNew ? [] : [{ id: 'del', label: 'Delete', kind: 'danger' }]), CANCEL, { id: 'save', label: 'Save', kind: 'main' }],
     check(f, id) {
       if (id === 'del') return;
       if (!f.title.trim()) return 'Give the task a name.';
       if (f.est !== '' && !(num(f.est) >= 0)) return 'Estimated hours must be a number.';
-      if (isNew) return;
-      const chk = (a, b, ao, bo, n) => { const x = readTime(a, ao, `${n} start`), y = readTime(b, bo, `${n} end`); return x.err || y.err || (x.ms != null && y.ms != null && y.ms < x.ms && `${n} ends before it starts.`); };
-      for (const [i, iv] of ivs.entries()) if (!f[`x${i}`]) { if (!f[`s${i}`]) return `Stretch ${i + 1} needs a start time, or tick Remove.`; const e = chk(f[`s${i}`], f[`e${i}`], iv.start, M.endOf(iv), `Stretch ${i + 1}`); if (e) return e; }
-      if (f.ne && !f.ns) return 'The new stretch needs a start time.';
-      const e = f.ns && !f.ne ? 'The new stretch needs an end time.' : chk(f.ns, f.ne, null, null, 'The new stretch'); if (e) return e;
-      return chk(f.started || '', f.fin, t.started, fin, 'The task') || undefined;
     },
   });
   if (!res.id) return;
   if (res.id === 'del') {
-    if (await confirmBox('Delete this task?', `“${t.title}” will be removed${ivs.length || t.started != null ? ', with its recorded times' : ''}. This cannot be undone.`, 'Delete', 'danger')) await apply(M.deleteTaskOps(V(), t.id));
+    if (await confirmBox('Delete this task?', `“${t.title}” will be removed${v.ivs(t.id).length || t.started != null ? ', with its recorded times' : ''}. This cannot be undone.`, 'Delete', 'danger')) await apply(M.deleteTaskOps(V(), t.id));
     return;
   }
-  const f = res.form, now = Date.now(), c = M.courseName(v, f.course);
-  const p = { title: f.title.trim(), date: f.date || null, course: c, est: num(f.est), isExam: !!f.isExam, notes: f.notes.trim() };
+  const f = res.form, now = Date.now();
+  const p = { title: f.title.trim(), date: f.date || null, course: M.courseName(v, f.course), est: num(f.est), isExam: !!f.isExam, notes: f.notes.trim() };
   const nextOrder = d => Math.max(0, ...V().tasks.filter(x => (x.date || null) === d).map(x => x.order || 0)) + 1;
   if (isNew) { await apply([{ t: 'set', c: 'tasks', id: M.newId('t'), v: { ...p, done: false, started: null, fins: {}, breakMin: null, order: nextOrder(p.date), updatedAt: now } }]); return; }
   const patch = Object.fromEntries(Object.entries(p).filter(([k, x]) => x !== (t[k] ?? (k === 'isExam' ? false : k === 'notes' ? '' : null))));
   if ('date' in patch) patch.order = nextOrder(p.date);
-  const ops = [], over = [], line = (what, a, b) => over.push(`${what}: ${a} to ${b || 'empty'}`);
-  for (const [i, iv] of ivs.entries()) {
-    const st = M.endState(iv), e0 = M.endOf(iv), s = readTime(f[`s${i}`], iv.start).ms, e = readTime(f[`e${i}`], e0).ms;
-    if (f[`x${i}`]) { ops.push({ t: 'del', c: 'intervals', id: iv.id }); over.push(`Remove ${T.stamp(iv.start)} to ${e0 != null ? T.stamp(e0) : 'no end'}`); continue; }
-    const ip = {};
-    if (s !== iv.start) { ip.start = s; line('Start', T.stamp(iv.start), T.stamp(s)); }
-    if (e !== e0) { if (e == null) { ip.ends = {}; ip.unknownEnd = true; } else { ip.ends = { hand: e }; } if (e0 != null) line('Stop', T.stamp(e0), T.stamp(e)); }
-    if (st === 'conflict' && e == null) delete ip.ends;
-    if (Object.keys(ip).length) ops.push({ t: 'patch', c: 'intervals', id: iv.id, v: ip });
+  if (Object.keys(patch).length) await apply([{ t: 'patch', c: 'tasks', id: t.id, v: { ...patch, updatedAt: now } }]);
+  if (res.id === 'times') await timeEditor(t.id);
+}
+
+/** Lists the work as plain lines with one-tap fixes. Nothing is saved until Save. */
+async function timeEditor(id) {
+  const first = E.toDraft(V(), task(id)), before = E.total(first, Date.now());
+  let d = first;
+  const span = (a, b) => `${T.hm(a)} to ${T.hm(b)}${T.dayOf(a) === T.dayOf(b) ? '' : ` (${T.dayName(T.dayOf(b))})`}`;
+  const attempt = fn => { try { fn(); } catch (e) { return e.message; } };
+  const OK = { id: 'ok', label: 'OK', kind: 'main' };
+  for (;;) {
+    const v = V(), t = task(id), now = Date.now(); if (!t) return;
+    const after = E.total(d, now), idle = !v.open.length && !d.some(s => s.open);
+    let day = '';
+    const r = await ask({
+      title: 'Adjust time',
+      body: h`<p>${t.title}</p><p><b class="num">${T.dur(after)}</b> worked${Math.abs(after - before) >= 30e3 && d !== first ? h` <span class="muted">(was ${T.dur(before)})</span>` : ''}</p>
+        ${d.length ? d.map((s, i) => {
+          const nx = d[i + 1], sd = T.studyDay(s.start), head = sd !== day ? h`<h3 style="margin-top:14px">${T.dayName(sd, v.today)}</h3>` : ''; day = sd;
+          const len = E.length(s, now), same = nx && s.end != null && T.studyDay(nx.start) === sd;
+          return h`${head}<div class="seg"><span class="grow"><b class="num">${s.end != null ? span(s.start, s.end) : `${T.hm(s.start)} to ${s.open ? 'now' : '?'}`}</b><br><span class="small ${len == null ? 'warn' : 'muted'}">${len == null ? 'stop time missing' : T.dur(len)}${s.breakMin ? `, after ${s.breakMin} min of breaks` : ''}</span></span><button type="button" class="btn sm" data-b="edit:${s.key}">Change</button></div>
+            ${same ? h`<div class="gap"><span class="grow">Break, ${T.dur(nx.start - s.end)}</span><button type="button" class="btn sm" data-b="join:${s.key}">I was working</button></div>` : ''}`;
+        }) : h`<p class="muted">No work recorded yet.</p>`}
+        <div class="quick">${d.length ? h`<button type="button" class="btn" data-b="stop">I stopped at…</button><button type="button" class="btn" data-b="break">I took a break…</button>` : ''}<button type="button" class="btn" data-b="add">Add work time…</button>${idle ? h`<button type="button" class="btn" data-b="since">I’ve been working since…</button>` : ''}</div>`,
+      buttons: [CANCEL, { id: 'save', label: 'Save', kind: 'main' }],
+      check: (f, x) => x === 'save' ? E.check(d, Date.now()) : '',
+    });
+    if (!r.id) return;
+    const [what, k] = r.id.split(':'), last = d.at(-1), ref = last ? last.end ?? now : now;
+    if (what === 'save') {
+      const { replaced, added } = E.diff(V(), task(id), d);
+      if (replaced.length && (await ask({ title: 'Replace recorded times?', body: h`${replaced.map(([a, b]) => h`<p><s class="muted">${a}</s><br>${b || 'removed'}</p>`)}${added.map(a => h`<p>${a}<br><span class="muted">added</span></p>`)}`, buttons: [{ id: 'cancel', label: 'Back' }, { id: 'yes', label: 'Replace', kind: 'main' }] })).id !== 'yes') continue;
+      const ops = E.toOps(V(), task(id), d, Date.now(), dev);
+      if (ops.length && await apply(ops)) toast(`Saved. ${T.dur(after)} worked.`);
+      return;
+    }
+    if (what === 'join') { d = E.join(d, k); continue; }
+    if (what === 'stop') await ask({ title: 'When did you stop?', body: pickerHtml('at', ref, { label: 'Stopped at' }), buttons: [CANCEL, OK], check: f => attempt(() => { d = E.stopAt(d, readPicker(f, 'at')); }) });
+    if (what === 'break') await ask({ title: 'When was the break?', body: h`${pickerHtml('from', ref, { label: 'Break started' })}${pickerHtml('to', ref, { label: 'Back at work' })}`, buttons: [CANCEL, OK], check: f => attempt(() => { d = E.addBreak(d, readPicker(f, 'from'), readPicker(f, 'to'), Date.now()); }) });
+    if (what === 'since') await ask({ title: 'When did you start?', body: pickerHtml('at', now, { label: 'Working since' }), buttons: [CANCEL, OK], check: f => { const x = E.add(d, readPicker(f, 'at'), null), e = E.check(x, Date.now()); if (e) return e; d = x; } });
+    if (what === 'add') await ask({ title: 'Add work time', body: h`${pickerHtml('from', ref, { label: 'Started' })}${pickerHtml('to', ref, { label: 'Stopped' })}`, buttons: [CANCEL, OK], check: f => { const a = readPicker(f, 'from'), b = readPicker(f, 'to'); if (b <= a) return 'It has to stop after it starts.'; const x = E.add(d, a, b), e = E.check(x, Date.now()); if (e) return e; d = x; } });
+    if (what === 'edit') {
+      const s = d.find(x => x.key === k);
+      const q = await ask({
+        title: 'Change this time', body: h`${pickerHtml('from', s.start, { label: 'Started' })}${s.open ? h`<p class="muted">Still running. To end it, use “I stopped at…”.</p>` : pickerHtml('to', s.end, { label: 'Stopped', optional: s.end == null, emptyText: 'Missing' })}${s.breakMin || s.plain ? field('Break minutes inside it', 'brk', `type="number" min="0" step="any" inputmode="decimal" ${val(s.breakMin)}`) : ''}`,
+        buttons: [{ id: 'rm', label: 'Remove', kind: 'danger' }, CANCEL, OK],
+        check(f, x) {
+          if (x === 'rm') return;
+          const a = readPicker(f, 'from'), b = s.open ? null : readPicker(f, 'to');
+          if (b != null && b < a) return 'It stops before it starts.';
+          if (f.brk && !(+f.brk >= 0)) return 'Break minutes must be a number.';
+          let y = E.change(d, k, a, b); if (f.brk != null) y = y.map(z => z.key === k ? { ...z, breakMin: +f.brk || 0 } : z);
+          const e = E.check(y, Date.now()); if (e) return e; d = y;
+        },
+      });
+      if (q.id === 'rm') d = E.remove(d, k);
+    }
   }
-  if (!ivs.length) {
-    const s = readTime(f.started, t.started).ms, b = num(f.breakMin);
-    if (s !== (t.started ?? null)) { patch.started = s; if (t.started != null) line('Started', T.stamp(t.started), T.stamp(s)); }
-    if (b !== (t.breakMin ?? null)) { patch.breakMin = b; if (t.breakMin != null) line('Break minutes', t.breakMin, b == null ? '' : String(b)); }
-  }
-  const nf = readTime(f.fin, fin).ms;
-  if (nf !== fin) { patch.fins = nf == null ? {} : { hand: nf }; if (fin != null) line('Finished', T.stamp(fin), T.stamp(nf)); }
-  if (f.ns) {
-    const plain = !ivs.length && t.started != null && fin != null;
-    if (plain && !await confirmBox('Replace the start and finish?', 'This task has one start and finish time. Once you add stretches, only the stretches count as work.', 'Add the stretch')) return;
-    const s = readTime(f.ns).ms, near = v.sessions(t.id).find(x => x.day === T.dayOf(s));
-    ops.push({ t: 'set', c: 'intervals', id: M.newId('i'), v: { taskId: t.id, sessionId: near ? near.sid : M.newId('s'), start: s, ends: { hand: readTime(f.ne).ms } } });
-  }
-  if (over.length && (await ask({ title: 'Overwrite recorded times?', body: h`${over.map(o => h`<p>${o}</p>`)}`, buttons: [CANCEL, { id: 'yes', label: 'Overwrite', kind: 'main' }] })).id !== 'yes') return;
-  if (Object.keys(patch).length || ops.length) ops.push({ t: 'patch', c: 'tasks', id: t.id, v: { ...patch, leaveEmpty: false, updatedAt: now } });
-  await apply(ops);
 }
 
 async function problemDialog(p) {
@@ -326,27 +355,26 @@ async function problemDialog(p) {
     body: h`<div class="two">${field('Source', 'source', `list="sl" autocomplete="off" placeholder="Tutorial 7" ${val(p.source)}`)}<datalist id="sl">${v.sources().map(s => h`<option value="${s}">`)}</datalist>${field('Problem number', 'number', val(p.number))}
       ${field('Date', 'date', `type="date" ${val(p.date)}`)}${courseField(v, p.course)}</div>
       <label class="f">Plan task<select name="taskId"><option value="">None</option>${opts.map(t => h`<option value="${t.id}" ${t.id === p.taskId ? new Raw('selected') : ''}>${t.course}: ${t.title}</option>`)}</select></label>
-      <div class="two">${field('Started', 'started', `type="datetime-local" ${val(dt(p.started))}`)}${field(v.isOpen(p) ? 'Finished (running)' : 'Finished', 'fin', `type="datetime-local" ${val(dt(fin))}`)}</div>
-      ${field('Break minutes', 'breakMin', `type="number" min="0" step="any" ${auto != null && !v.isOpen(p) ? `placeholder="${Math.round(auto / 6e3) / 10} from your pauses"` : 'placeholder="0 if you took none"'} ${val(p.breakMin)}`)}
+      ${pickerHtml('started', p.started, { label: 'Started', optional: true })}${pickerHtml('fin', fin, { label: 'Finished', optional: true, emptyText: v.isOpen(p) ? 'Still running' : 'Not set' })}
+      ${field('Break minutes', 'breakMin', `type="number" min="0" step="any" inputmode="decimal" ${auto != null && !v.isOpen(p) ? `placeholder="${Math.round(auto / 6e3) / 10} from your pauses"` : 'placeholder="0 if you took none"'} ${val(p.breakMin)}`)}
       ${field('Where the time went (one line, optional)', 'where', `maxlength="200" ${val(p.where)}`)}`,
     buttons: [...(isNew ? [] : [{ id: 'del', label: 'Delete', kind: 'danger' }]), CANCEL, { id: 'save', label: 'Save', kind: 'main' }],
     check(f, id) {
       if (id === 'del') return;
       if (!f.source.trim() && !f.number.trim()) return 'Enter a source or a problem number.';
-      const s = readTime(f.started, p.started, 'Started'), e = readTime(f.fin, fin, 'Finished');
-      if (s.err || e.err) return s.err || e.err;
-      if (s.ms != null && e.ms != null && e.ms < s.ms) return 'It finishes before it starts.';
+      const s = readPicker(f, 'started'), e = readPicker(f, 'fin');
+      if (s != null && e != null && e < s) return 'It finishes before it starts.';
       if (f.breakMin !== '' && !(+f.breakMin >= 0)) return 'Break minutes must be a number.';
-      if (s.ms != null && e.ms != null && +f.breakMin * 60e3 > e.ms - s.ms) return 'The breaks are longer than the whole problem.';
+      if (s != null && e != null && +f.breakMin * 60e3 > e - s) return 'The breaks are longer than the whole problem.';
     },
   });
   if (!r.id) return;
   if (r.id === 'del') { if (await confirmBox('Delete this problem?', 'Its recorded times go too. This cannot be undone.', 'Delete', 'danger')) await apply([{ t: 'del', c: 'problems', id: p.id }]); return; }
-  const f = r.form, s = readTime(f.started, p.started).ms, e = readTime(f.fin, fin).ms, b = f.breakMin === '' ? null : +f.breakMin, over = [];
+  const f = r.form, s = readPicker(f, 'started'), e = readPicker(f, 'fin'), b = f.breakMin === '' ? null : +f.breakMin, over = [];
   if (p.started != null && s !== p.started) over.push(`Started: ${T.stamp(p.started)} to ${T.stamp(s) || 'empty'}`);
   if (fin != null && e !== fin) over.push(`Finished: ${T.stamp(fin)} to ${T.stamp(e) || 'empty'}`);
   if (p.breakMin != null && b !== p.breakMin) over.push(`Break minutes: ${p.breakMin} to ${b ?? 'empty'}`);
-  if (over.length && (await ask({ title: 'Overwrite recorded times?', body: h`${over.map(o => h`<p>${o}</p>`)}`, buttons: [CANCEL, { id: 'yes', label: 'Overwrite', kind: 'main' }] })).id !== 'yes') return;
+  if (over.length && (await ask({ title: 'Replace recorded times?', body: h`${over.map(o => h`<p>${o}</p>`)}`, buttons: [CANCEL, { id: 'yes', label: 'Replace', kind: 'main' }] })).id !== 'yes') return;
   const d = { source: f.source.trim(), number: f.number.trim(), date: f.date || null, course: M.courseName(v, f.course), taskId: f.taskId || null, started: s, breakMin: b, where: f.where.trim(), leaveEmpty: false, updatedAt: Date.now() };
   if (e !== fin) { d.fins = e == null ? {} : { hand: e }; if (e == null && fin != null) d.unknownFin = true; }
   await apply([isNew ? { t: 'set', c: 'problems', id: M.newId('p'), v: { fins: {}, timed: false, ...d } } : { t: 'patch', c: 'problems', id: p.id, v: d }]);
@@ -383,7 +411,7 @@ const act = {
     v = V(); const at2 = M.stopTime(v, t.id, v.now);
     await apply(M.doneOps(v, t, v.now, dev, { keepFinish }));
     const none = at2 == null && M.finOf(t) == null;
-    toast(none ? 'Done. No finish time was recorded.' : at2 != null && at2 !== v.now && !keepFinish ? `Done. Finished at your last pause, ${T.hm(at2)}.` : 'Done.', none ? 'Add times' : 'Undo', none ? () => taskDialog(task(d.id)) : () => apply([{ t: 'patch', c: 'tasks', id: t.id, v: { done: false, fins: t.fins || {}, updatedAt: Date.now() } }]));
+    toast(none ? 'Done. No finish time was recorded.' : at2 != null && at2 !== v.now && !keepFinish ? `Done. Finished at your last pause, ${T.hm(at2)}.` : 'Done.', none ? 'Add times' : 'Undo', none ? () => timeEditor(d.id) : () => apply([{ t: 'patch', c: 'tasks', id: t.id, v: { done: false, fins: t.fins || {}, updatedAt: Date.now() } }]));
   },
   async tick(d) { if (task(d.id).done) await apply([{ t: 'patch', c: 'tasks', id: d.id, v: { done: false, updatedAt: Date.now() } }]); else await act.done(d); },
   async next(d) {
@@ -407,7 +435,7 @@ const act = {
     const p = store.db.problems.get(d.id), r = await ask({ title: 'Where did the time go?', body: field(`${p.source || 'Problem'}${p.number ? `, problem ${p.number}` : ''}`, 'w', `maxlength="200" ${val(p.where)}`), buttons: [CANCEL, { id: 'ok', label: 'Save', kind: 'main' }] });
     if (r.id) await apply([{ t: 'patch', c: 'problems', id: p.id, v: { where: r.form.w.trim(), updatedAt: Date.now() } }]);
   },
-  add: d => taskDialog(null, d.date), edit: d => taskDialog(task(d.id)), addprob: () => problemDialog(null), editprob: d => problemDialog(store.db.problems.get(d.id)),
+  add: d => taskDialog(null, d.date), edit: d => taskDialog(task(d.id)), times: d => timeEditor(d.id), addprob: () => problemDialog(null), editprob: d => problemDialog(store.db.problems.get(d.id)),
   async est(d) {
     const t = task(d.id), r = await ask({ title: 'Estimated hours', body: field(t.title, 'e', `type="number" step="any" min="0" inputmode="decimal" ${val(t.est)}`), buttons: [CANCEL, { id: 'ok', label: 'Save', kind: 'main' }], check: f => f.e !== '' && !(+f.e >= 0) ? 'Enter a number.' : '' });
     if (r.id) await apply([{ t: 'patch', c: 'tasks', id: t.id, v: { est: r.form.e === '' ? null : +r.form.e, updatedAt: Date.now() } }]);
@@ -423,10 +451,10 @@ const act = {
     const v = V();
     for (const iv of v.open) if (iv.id !== d.id) {
       const t = v.db.tasks.get(iv.taskId);
-      const r = await ask({ title: 'When did this one stop?', body: h`<p>“${t?.title}” started ${T.stamp(iv.start)}.</p>${field('Stopped', 'e', 'type="datetime-local"')}`, buttons: [CANCEL, { id: 'none', label: 'Leave empty' }, { id: 'ok', label: 'Save', kind: 'main' }],
-        check: (f, id) => { if (id !== 'ok') return; if (!f.e) return 'Enter a time, or leave it empty.'; const x = readTime(f.e, null, 'Stopped'); return x.err || (x.ms < iv.start ? 'That is before it started.' : ''); } });
+      const r = await ask({ title: 'When did this one stop?', body: h`<p>“${t?.title}” started ${T.stamp(iv.start)}.</p>${pickerHtml('e', null, { label: 'Stopped at' })}`, buttons: [CANCEL, { id: 'none', label: 'Leave empty' }, { id: 'ok', label: 'Save', kind: 'main' }],
+        check: (f, id) => { if (id !== 'ok') return; const x = readPicker(f, 'e'); return x == null ? 'Set a time, or leave it empty.' : x < iv.start ? 'That is before it started.' : ''; } });
       if (!r.id) return;
-      await apply([{ t: 'patch', c: 'intervals', id: iv.id, v: r.id === 'none' ? { unknownEnd: true } : { ends: { hand: readTime(r.form.e).ms } } }]);
+      await apply([{ t: 'patch', c: 'intervals', id: iv.id, v: r.id === 'none' ? { unknownEnd: true } : { ends: { hand: readPicker(r.form, 'e') } } }]);
     }
   },
   pick: d => apply([{ t: 'patch', c: d.c, id: d.id, v: { [d.c === 'intervals' ? 'ends' : 'fins']: { hand: +d.ms } } }]),

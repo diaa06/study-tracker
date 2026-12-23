@@ -19,7 +19,7 @@ export function exportRows(v) {
   const plan = v.tasks.map(t => {
     const w = v.work(t);
     return [t.id, t.date || '', t.course || '', t.title || '', t.est ?? '', yn(t.done), stamp(v.startedOf(t)), stamp(finOf(t)),
-      t.breakMin ?? '', sessionsText(v, t.id), t.notes || '', t.order ?? '', yn(t.isExam), '', w.ms == null || w.incomplete ? '' : r2(w.ms / 3600e3), stamp(t.updatedAt)];
+      v.plainBreak(t) ?? '', sessionsText(v, t.id), t.notes || '', t.order ?? '', yn(t.isExam), '', w.ms == null || w.incomplete ? '' : r2(w.ms / 3600e3), stamp(t.updatedAt)];
   });
   const problems = [...v.problems].reverse().map(p => {
     const w = v.isOpen(p) ? null : v.problemWork(p);
@@ -203,7 +203,7 @@ const TIME = new Set(['started', 'finished', 'breakMin', 'sessions']);
 function currentShow(v, kind, r) {
   const base = { date: r.date || '', course: r.course || '', started: stamp(kind === 'plan' ? v.startedOf(r) : r.started), finished: stamp(finOf(r)) };
   return kind === 'plan'
-    ? { ...base, title: r.title || '', est: r.est == null ? '' : String(r2(r.est)), done: yn(r.done), breakMin: r.breakMin == null ? '' : String(r2(r.breakMin)),
+    ? { ...base, title: r.title || '', est: r.est == null ? '' : String(r2(r.est)), done: yn(r.done), breakMin: v.plainBreak(r) == null ? '' : String(r2(v.plainBreak(r))),
       sessions: sessionsText(v, r.id), notes: r.notes || '', order: r.order == null ? '' : String(r2(r.order)), isExam: yn(r.isExam) }
     : { ...base, source: r.source || '', number: String(r.number || ''), taskId: r.taskId || '', breakMin: String(probBreak(v, r)), where: r.where || '' };
 }
@@ -289,6 +289,7 @@ export function buildImport(v, sheets, now = Date.now()) {
           if (to === c[k]) continue;
           if (k === 'title' && !to) { warn('the task name is blank; left unchanged'); continue; }
           if (k === 'started' && timed) { if ((cells.sessions?.show ?? c.sessions) === c.sessions && to) warn('started comes from the sessions column; edit it there'); continue; }
+          if (k === 'breakMin' && timed) { if (to) warn('break minutes for a task with sessions come from the sessions column; change them there or in the app'); continue; }
           let on = true; const notes = [p?.note];
           if (k === 'taskId') { p.label = v.db.tasks.get(p.val)?.title || fileTasks.find(t => t.id === p.val)?.title; }
           if (TIME.has(k) && c[k] !== '') { on = false; notes.push(to ? 'differs from the time recorded in the app' : 'blank in the file, recorded in the app'); }

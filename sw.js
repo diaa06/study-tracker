@@ -1,6 +1,6 @@
 // Keeps the whole app on the device. Online it checks for a newer copy first; offline it uses the saved one.
-const CACHE = 'study-tracker-v1';
-const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/time.js', 'js/model.js', 'js/store.js', 'js/sheets.js', 'js/config.js',
+const CACHE = 'study-tracker-v2';
+const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/time.js', 'js/model.js', 'js/store.js', 'js/sheets.js', 'js/edit.js', 'js/html.js', 'js/picker.js', 'js/config.js',
   'vendor/xlsx.full.min.js', 'vendor/firebase-app.js', 'vendor/firebase-auth.js', 'vendor/firebase-firestore.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 

@@ -1,11 +1,11 @@
 // Pure rules: no storage and no screen code. Every change is a list of ops:
 //   {t:'set',c,id,v}  {t:'patch',c,id,v}  {t:'del',c,id}     (patch keys may be 'a.b')
-import { dayOf, daysBetween } from './time.js';
+import { studyDay, addDays, daysBetween } from './time.js';
 
 export const DATA = ['tasks', 'intervals', 'problems', 'settings'];
 export const COLLS = [...DATA, 'backups', 'chunks'];
 const H = 3600e3;
-/** A pause longer than this that also crosses midnight begins a new session. */
+/** A pause longer than this that also crosses 6 am begins a new session. */
 export const NEW_SESSION_GAP = 3 * H;
 /** A start/finish pair with no sessions and a longer span than this is not counted; the app asks. */
 export const MAX_PLAIN_SPAN = 12 * H;
@@ -62,7 +62,7 @@ export function view(db, now = Date.now()) {
 
   const v = {
     db, now, tasks, ivs, open,
-    today: dayOf(now),
+    today: studyDay(now),
     problems: [...db.problems.values()].sort((a, b) =>
       (b.date || '').localeCompare(a.date || '') || (b.started ?? 0) - (a.started ?? 0) || b.id.localeCompare(a.id)),
     running: open.length ? open[open.length - 1] : null,
@@ -74,7 +74,7 @@ export function view(db, now = Date.now()) {
     sessions(id) {
       const g = new Map();
       for (const iv of ivs(id)) { if (!g.has(iv.sessionId)) g.set(iv.sessionId, []); g.get(iv.sessionId).push(iv); }
-      return [...g].map(([sid, list]) => ({ sid, list, day: dayOf(list[0].start) }));
+      return [...g].map(([sid, list]) => ({ sid, list, day: studyDay(list[0].start) }));
     },
     /** {ms, incomplete}: working time so far; ms is null when nothing usable is recorded */
     work(t, at = now) {
@@ -92,15 +92,24 @@ export function view(db, now = Date.now()) {
       }
       return { ms, incomplete };
     },
-    /** Hours worked on a day. A session past midnight belongs to the day it started. */
-    workedOn(day, at = now) {
-      let ms = 0;
+    /** Study day -> {ms, courses: Map(course -> ms)}. A session belongs to the day it started. */
+    days(at = now) {
+      const days = new Map();
+      const put = (day, c, ms) => {
+        if (!ms) return;
+        if (!days.has(day)) days.set(day, { ms: 0, courses: new Map() });
+        const d = days.get(day); d.ms += ms; d.courses.set(c, (d.courses.get(c) || 0) + ms);
+      };
       for (const t of tasks) {
-        if (!ivs(t.id).length) { const w = v.work(t); if (w.ms != null && dayOf(t.started) === day) ms += w.ms; continue; }
-        for (const s of v.sessions(t.id)) if (s.day === day) for (const iv of s.list) ms += ivMs(iv, at) || 0;
+        const c = t.course || '(no course)';
+        if (!ivs(t.id).length) { const w = v.work(t); if (w.ms) put(studyDay(t.started), c, w.ms); continue; }
+        for (const s of v.sessions(t.id)) for (const iv of s.list) put(s.day, c, ivMs(iv, at) || 0);
       }
-      return ms;
+      return days;
     },
+    workedOn(day, at = now) { return v.days(at).get(day)?.ms || 0; },
+    /** Break minutes entered as a plain number, on the task or on its stretches. */
+    plainBreak(t) { const l = ivs(t.id); return l.length ? l.reduce((a, i) => a + (i.breakMin || 0), 0) || null : t.breakMin ?? null; },
     openProblem(taskId) {
       return v.problems.find(p => p.taskId === taskId && p.timed && p.started != null && !p.unknownFin && !vals(p.fins).length) || null;
     },
@@ -159,7 +168,7 @@ function sessionFor(v, t, now) {
   if (!s) return newId('s');
   const e = lastEnd(v, t.id), f = finOf(t);
   if (e == null || (f != null && f >= e)) return newId('s');
-  return s.day === dayOf(now) || now - e <= NEW_SESSION_GAP ? s.sid : newId('s');
+  return s.day === studyDay(now) || now - e <= NEW_SESSION_GAP ? s.sid : newId('s');
 }
 export function pauseOps(v, now, dev) {
   return v.open.map(iv => ({ t: 'patch', c: 'intervals', id: iv.id, v: { ['ends.' + dev]: Math.max(now, iv.start) } }));
@@ -210,7 +219,7 @@ export function nextProblemOps(v, t, info, now, dev) {
   const s = v.sessions(t.id).find(x => x.sid === sid);
   const id = newId('p');
   ops.push({ t: 'set', c: 'problems', id, v: {
-    date: s ? s.day : dayOf(now), course: t.course, source: info.source || '', number: info.number || '',
+    date: s ? s.day : studyDay(now), course: t.course, source: info.source || '', number: info.number || '',
     taskId: t.id, started: now, fins: {}, breakMin: null, where: '', timed: true, updatedAt: now } });
   return { ops, id };
 }
@@ -283,6 +292,19 @@ export function stats(v) {
     today: v.workedOn(v.today),
     courses: [...by.values()].sort((a, b) => a.course.localeCompare(b.course)),
   };
+}
+/** Average over the last 7 full study days (fewer if recording began later). Days off count as zero. */
+export const PACE_DAYS = 7;
+export function pace(v) {
+  const days = v.days(), first = [...days.keys()].sort()[0], s = stats(v);
+  if (!first || first >= v.today) return null;
+  const n = Math.min(PACE_DAYS, daysBetween(first, v.today));
+  let ms = 0;
+  for (let i = 1; i <= n; i++) ms += days.get(addDays(v.today, -i))?.ms || 0;
+  const perDay = ms / n / H;
+  // Today still offers whatever is left of an average day.
+  const can = s.days > 0 ? perDay * (s.days - 1) + Math.max(0, perDay - s.today / H) : null;
+  return { n, perDay, can, short: can == null ? null : s.hoursLeft - can };
 }
 /** After 4 hours: suggest a 1-2 hour break, then lighter work. */
 export function advice(v) {

@@ -28,6 +28,9 @@ export function fromWall(y, m, d, h = 0, mi = 0, s = 0) {
 }
 
 export function dayOf(ms) { const p = parts(ms); return `${p.year}-${p2(p.month)}-${p2(p.day)}`; }
+/** A study day runs from 6 am to 6 am, so late-night work belongs to the evening before. */
+export const DAY_START = 6;
+export function studyDay(ms) { const p = parts(ms), d = `${p.year}-${p2(p.month)}-${p2(p.day)}`; return p.hour < DAY_START ? addDays(d, -1) : d; }
 export function hm(ms) { const p = parts(ms); return `${p2(p.hour)}:${p2(p.minute)}`; }
 export function stamp(ms) { return ms == null ? '' : `${dayOf(ms)} ${hm(ms)}`; }
 /** "2026-12-23 14:05" or "2026-12-23T14:05" -> {ms, ambiguous} | null */
