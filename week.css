@@ -33,10 +33,9 @@
 .wk-val small { display: block; font-size: .74rem; }
 
 .wk-body { padding: 4px 12px 10px; }
-.wk-body .title { min-height: 40px; padding: 6px 0; cursor: pointer; }
-.wk-body .title.done .wk-name { color: var(--muted); text-decoration: line-through; }
-.wk-body .title.exam .wk-name { color: var(--red); font-weight: 700; }
-.wk-times { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); color: var(--muted); overflow-wrap: anywhere; }
+.wk-due-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; margin: 14px 0 6px; font-size: .95rem; }
+.wk-due-head .small { font-weight: 400; }
+.wk-times { list-style: none; margin: 0; padding: 4px 0 0; color: var(--muted); overflow-wrap: anywhere; }
 
 @media (max-width: 560px) {
   .wk-track { height: 22px; }

@@ -1,7 +1,7 @@
 // The Week screen: seven study days (Saturday to Friday), each a 6 am to 6 am track of the work done.
 import * as M from './model.js';
 import * as T from './time.js';
-import { h } from './html.js';
+import { h, Raw } from './html.js';
 
 export function weekStart(day) {
   return T.addDays(day, -((new Date(Date.parse(day)).getUTCDay() + 1) % 7));
@@ -43,7 +43,11 @@ export function weekOf(v, start) {
   }
   for (const d of days) d.segs.sort((x, y) => x.from - y.from);
   const counted = days.flatMap(d => d.tasks).filter(t => !t.isExam);
+  const open = counted.filter(t => !t.done);
+  // Unfinished work from before this week is only carried into the week that holds today.
+  const overdue = start === weekStart(v.today) ? v.tasks.filter(t => t.date && t.date < start && !t.done && !t.isExam) : [];
   return {
+    overdue, left: open.length, hoursLeft: sum(open, t => t.est || 0),
     start, end: days[6].day, days, ms: sum(days, d => d.ms), planned: sum(days, d => d.planned),
     courses: largest(total), done: counted.filter(t => t.done).length, total: counted.length,
   };
@@ -68,15 +72,38 @@ function value(v, d, hours) {
   return h`${T.dur(d.ms)}${d.planned ? h` <small class="muted">of ${hours(d.planned)}</small>` : ''}`;
 }
 
-function taskLine(v, t, slot, hours) {
-  const w = v.work(t), c = courseOf(t);
-  return h`<button class="title${t.done ? ' done' : ''}${t.isExam ? ' exam' : ''}" data-a="edit" data-id="${t.id}">${dot(slot(c))}<span class="wk-name">${t.title}</span> <span class="small muted">${c}${t.est != null ? `, ${hours(t.est)}` : ''}${w.ms ? `, worked ${T.dur(w.ms)}` : ''}</span></button>`;
+const doneLast = l => [...l.filter(t => !t.done), ...l.filter(t => t.done)];
+const counts = d => {
+  const l = d.tasks.filter(t => !t.isExam);
+  return l.length ? `${l.filter(t => t.done).length} of ${l.length} done` : '';
+};
+
+function dueRow(v, t, { slot, hours }, dated) {
+  const w = v.work(t), meta = [dated ? T.dayName(t.date, v.today) : '', t.est != null ? hours(t.est) : '', w.ms ? `worked ${T.dur(w.ms)}` : ''].filter(Boolean).join(', ');
+  return h`<div class="row ${t.isExam ? 'exam' : ''} ${t.done ? 'done' : ''}" data-flip="${t.id}"><input type="checkbox" class="check" data-a="tick" data-id="${t.id}" ${t.done ? new Raw('checked') : ''} aria-label="Done: ${t.title}">
+    <div class="grow"><button class="title" data-a="edit" data-id="${t.id}"><span>${t.title}</span></button><span class="small"><span class="course ${slot(t.course)}"><span class="dot"></span>${t.course || 'No course'}</span> <span class="muted">${meta}</span></span></div></div>`;
+}
+
+function dueGroup(v, day, tasks, o) {
+  const open = tasks.filter(t => !t.done), left = sum(open, t => t.isExam ? 0 : t.est || 0);
+  return h`<h3 class="wk-due-head"><span class="${day < v.today && open.length ? 'red' : ''}">${T.dayName(day, v.today)}</span><span class="muted small">${!open.length ? 'all done' : left ? `${o.hours(left)} left` : ''}</span></h3>
+    <div class="list" data-list="wk-${day}">${doneLast(tasks).map(t => dueRow(v, t, o))}</div>`;
+}
+
+function dueSection(v, w, o) {
+  const days = w.days.filter(d => d.tasks.length), old = days.filter(d => d.day < v.today && d.tasks.every(t => t.done)), rest = days.filter(d => !old.includes(d));
+  const group = d => dueGroup(v, d.day, d.tasks, o);
+  if (!days.length && !w.overdue.length) return h`<h2>Tasks due</h2><p class="muted">No tasks due in this week.</p>`;
+  return h`<h2>Tasks due</h2><p class="muted">${w.left} left, ${w.done} done, ${o.hours(w.hoursLeft)} to go</p>
+    ${w.overdue.length ? h`<h3 class="wk-due-head"><span class="red">Overdue from before</span></h3><div class="list" data-list="wk-overdue">${w.overdue.map(t => dueRow(v, t, o, true))}</div>` : ''}
+    ${rest.map(group)}
+    ${old.length ? h`<details id="wk-old"><summary>${old.length} finished ${old.length === 1 ? 'day' : 'days'}</summary>${old.map(group)}</details>` : ''}`;
 }
 
 function dayRow(v, d, slot, hours) {
   const at = Date.parse(d.day), when = d.day === v.today ? ' today' : d.day < v.today ? ' past' : '';
-  return h`<details class="wk-day${when}" id="wk-${d.day}"><summary><span class="wk-label">${WEEKDAY.format(at)} <span class="wk-dom num">${+d.day.slice(8)}</span>${d.exams.length ? h` <span class="exam-tag">Exam</span>` : ''}</span>${track(v, d, slot)}<span class="wk-val num">${value(v, d, hours)}</span></summary>
-    <div class="wk-body">${d.tasks.length ? d.tasks.map(t => taskLine(v, t, slot, hours)) : h`<p class="muted">Nothing planned.</p>`}${d.segs.length ? h`<ul class="wk-times small">${d.segs.map(s => h`<li><span class="num">${span(s)}</span>, ${s.course}, ${s.title}</li>`)}</ul>` : ''}</div></details>`;
+  return h`<details class="wk-day${when}" id="wk-${d.day}"><summary><span class="wk-label">${WEEKDAY.format(at)} <span class="wk-dom num">${+d.day.slice(8)}</span>${d.exams.length ? h` <span class="exam-tag">Exam</span>` : ''}</span>${track(v, d, slot)}<span class="wk-val num">${value(v, d, hours)}${counts(d) ? h` <small class="muted">${counts(d)}</small>` : ''}</span></summary>
+    <div class="wk-body">${d.segs.length ? h`<ul class="wk-times small">${d.segs.map(s => h`<li><span class="num">${span(s)}</span>, ${s.course}, ${s.title}</li>`)}</ul>` : h`<p class="muted">No work recorded.</p>`}</div></details>`;
 }
 
 export function weekHtml(v, start, { slot, hours }) {
@@ -85,5 +112,6 @@ export function weekHtml(v, start, { slot, hours }) {
     <p class="muted">${range(w.start, w.end)}</p>
     <p class="wk-sum"><strong class="num">${T.dur(w.ms)}</strong> worked${w.planned ? ` of ${hours(w.planned)} planned` : ''}${w.total ? h` <span class="muted">${w.done} of ${w.total} tasks done</span>` : ''}</p>
     ${w.courses.length ? h`<ul class="wk-legend">${w.courses.map(c => h`<li>${dot(slot(c.course))}${c.course} <span class="muted num">${T.dur(c.ms)}</span></li>`)}</ul>` : ''}
-    <div class="card wk"><div class="wk-axis" aria-hidden="true"><span class="wk-hours"><span>6 am</span><span>noon</span><span>6 pm</span><span>midnight</span></span></div>${w.days.map(d => dayRow(v, d, slot, hours))}</div>`;
+    <div class="card wk"><div class="wk-axis" aria-hidden="true"><span class="wk-hours"><span>6 am</span><span>noon</span><span>6 pm</span><span>midnight</span></span></div>${w.days.map(d => dayRow(v, d, slot, hours))}</div>
+    ${dueSection(v, w, { slot, hours })}`;
 }

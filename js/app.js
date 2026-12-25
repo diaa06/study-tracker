@@ -8,6 +8,13 @@ import { localStore, cloudStore, firebase } from './store.js';
 import { firebaseConfig } from './config.js';
 import { courseSlots, focusMark, refocus, snapshot, settle, enter } from './look.js';
 import { weekStart, weekHtml } from './week.js';
+import * as W from './stopwatch.js';
+import { examsHtml } from './exams.js';
+import { overdue, spread, moveOps, undoOps, spreadHtml } from './reschedule.js';
+import { daysChart, courseCompare } from './charts.js';
+import { suggest, suggestHtml, planned, fitted } from './estimates.js';
+import { active, matches, searchHtml } from './search.js';
+import { backupDue, backupHtml } from './reminder.js';
 
 // ---------- small helpers ----------
 const $ = s => document.querySelector(s);
@@ -39,8 +46,9 @@ Planning rules, unless I say otherwise:
 - At the end, list what you changed and the hours planned for each day.
 
 My changes:`;
-let store, fb, tab = location.hash.slice(1) || 'today', filt = { course: '', source: '' }, imp = null, statCourse = '', lastDay = '', shown = '', weekAt = '', slots = new Map(), opener = null;
+let store, fb, tab = location.hash.slice(1) || 'today', filt = { course: '', source: '' }, find = { q: '', course: '', open: false }, imp = null, statCourse = '', lastDay = '', shown = '', weekAt = '', slots = new Map(), opener = null;
 const V = () => M.view(store.db);
+const saved = k => { try { return +localStorage.getItem(k) || 0; } catch { return 0; } };
 const hours = n => `${Math.round(n * 100) / 100} h`;
 
 async function apply(ops) {
@@ -122,8 +130,8 @@ function today(v) {
   return h`<div class="head date"><h1>${T.dayName(v.today, v.today)}</h1>${syncText()}</div>
     <div class="cols"><div>${dayLine(v, list)}
     ${cur ? hero(v, cur) : h`<section class="card hero empty"><h2>Nothing is running</h2><p class="muted">Press play on a task to start its timer.</p></section>`}
-    ${breakNote(v)}${questions(v)}</div>
-    <div>${late.length ? h`<h2 class="red">Overdue</h2>${rows('late', late)}` : ''}
+    ${W.stopwatchHtml(Date.now())}${breakNote(v)}${questions(v)}${backupHtml(backupDue(v, { exported: saved('exported'), snoozed: saved('snoozed') }))}</div>
+    <div>${examsHtml(v, { course, hours })}${late.length ? h`<div class="late-head"><h2 class="red">Overdue</h2>${overdue(v).length ? h`<button class="btn sm" data-a="spread">Spread over coming days</button>` : ''}</div>${rows('late', late)}` : ''}
     <h2>Today</h2>${list.length ? rows('today', byDone(list)) : h`<p class="muted">No tasks today. Add one, or import your plan from the Data screen.</p>`}
     ${nodate.length ? h`<h2>No date</h2>${rows('nodate', nodate)}` : ''}
     <p style="margin-top:14px"><button class="btn main" data-a="add" data-date="${v.today}">Add task</button></p></div></div>`;
@@ -185,22 +193,25 @@ const recName = r => r.title || `${r.source || 'Problem'}${r.number ? ` ${r.numb
 /** More planned hours than this in one day is flagged. */
 const LONG_DAY = 10;
 function plan(v) {
-  const groups = new Map(); for (const t of v.tasks) { const d = t.date || ''; if (!groups.has(d)) groups.set(d, []); groups.get(d).push(t); }
-  const all = [...groups], old = all.filter(([d, l]) => d && d < v.today && l.every(t => t.done)), rest = all.filter(g => !old.includes(g));
+  if (find.course && find.course !== '-' && !v.courses().includes(find.course)) find.course = '';
+  const some = active(find), list = some ? v.tasks.filter(t => matches(t, find)) : v.tasks, p = planned(v);
+  const groups = new Map(); for (const t of list) { const d = t.date || ''; if (!groups.has(d)) groups.set(d, []); groups.get(d).push(t); }
+  const all = [...groups], old = some ? [] : all.filter(([d, l]) => d && d < v.today && l.every(t => t.done)), rest = all.filter(g => !old.includes(g));
   const G = ([d, l]) => {
     const total = sumEst(l), left = sumEst(l.filter(t => !t.done)), late = d && d < v.today && l.some(t => !t.done);
-    return h`<h2 class="day-head"><span class="${late ? 'red' : ''}">${T.dayName(d, v.today)}</span>${total ? h`<span class="muted small">${!left ? `${hours(total)} planned, all done` : left === total ? `${hours(total)} planned` : `${hours(left)} left of ${hours(total)}`}</span>` : ''}${d >= v.today && left > LONG_DAY ? h`<span class="tag">Over ${LONG_DAY} h</span>` : ''}</h2><div class="list plan" data-list="${d || 'none'}">${l.map((t, i) => planRow(v, t, i, l.length))}</div>`;
+    return h`<h2 class="day-head"><span class="${late ? 'red' : ''}">${T.dayName(d, v.today)}</span>${total ? h`<span class="muted small">${!left ? `${hours(total)} planned, all done` : left === total ? `${hours(total)} planned` : `${hours(left)} left of ${hours(total)}`}</span>` : ''}${d >= v.today && left > LONG_DAY ? h`<span class="tag">Over ${LONG_DAY} h</span>` : ''}</h2><div class="list plan" data-list="${d || 'none'}">${l.map((t, i) => planRow(v, t, i, l.length, some))}</div>`;
   };
   return h`<div class="head"><h1>Plan</h1><button class="btn main" data-a="add" data-date="${v.today}">Add task</button></div>
-    <p class="muted">${hours(M.stats(v).hoursLeft)} left in total</p>
+    <p class="muted">${hours(M.stats(v).hoursLeft)} left in total${p.n && Math.abs(p.adjusted - p.hours) >= 0.5 ? `. Going by your finished tasks, expect closer to ${hours(Math.round(p.adjusted * 2) / 2)}.` : ''}</p>
+    ${v.tasks.length ? searchHtml(v, find, { slot, found: list.length, total: v.tasks.length }) : ''}
     ${old.length ? h`<details id="old"><summary>${old.length} finished ${old.length === 1 ? 'day' : 'days'}</summary>${old.map(G)}</details>` : ''}
-    ${rest.length ? rest.map(G) : old.length ? h`<p class="muted">Everything planned is done.</p>` : h`<p class="muted">Nothing planned yet. Import your sheet from the Data screen, or add a task.</p>`}`;
+    ${rest.length ? rest.map(G) : some ? h`<p class="muted">No tasks match. Try another word, or clear the search.</p>` : old.length ? h`<p class="muted">Everything planned is done.</p>` : h`<p class="muted">Nothing planned yet. Import your sheet from the Data screen, or add a task.</p>`}`;
 }
-function planRow(v, t, i, n) {
+function planRow(v, t, i, n, filtered) {
   const w = v.work(t);
   return h`${rowStart(t)}
     <div class="grow">${rowTitle(t)}<span class="small meta">${course(t.course)} <button class="est" data-a="est" data-id="${t.id}">${t.est != null ? hours(t.est) : 'add estimate'}</button>${w.ms ? h` <span class="muted">worked ${T.dur(w.ms)}</span>` : ''}</span></div>
-    <div class="tools"><button class="icon" data-a="up" data-id="${t.id}" aria-label="Move up" ${i ? '' : new Raw('disabled')}>${ic(UP)}</button><button class="icon" data-a="down" data-id="${t.id}" aria-label="Move down" ${i < n - 1 ? '' : new Raw('disabled')}>${ic(DOWN)}</button><button class="btn sm" data-a="move" data-id="${t.id}" aria-label="Move to another day" title="Move to another day">${ic(ICONS.week)}<span>Move</span></button></div></div>`;
+    <div class="tools">${filtered ? '' : h`<button class="icon" data-a="up" data-id="${t.id}" aria-label="Move up" ${i ? '' : new Raw('disabled')}>${ic(UP)}</button><button class="icon" data-a="down" data-id="${t.id}" aria-label="Move down" ${i < n - 1 ? '' : new Raw('disabled')}>${ic(DOWN)}</button>`}<button class="btn sm" data-a="move" data-id="${t.id}" aria-label="Move to another day" title="Move to another day">${ic(ICONS.week)}<span>Move</span></button></div></div>`;
 }
 
 function problems(v) {
@@ -219,7 +230,7 @@ function problems(v) {
 }
 
 function stats(v) {
-  const s = M.stats(v), pc = M.pace(v), hist = v.days(), diff = (est, act) => { const d = act - est * 3600e3; return Math.abs(d) < 30e3 ? 'on estimate' : d > 0 ? `${T.dur(d)} over` : `${T.dur(-d)} under`; };
+  const s = M.stats(v), pc = M.pace(v), diff = (est, act) => { const d = act - est * 3600e3; return Math.abs(d) < 30e3 ? 'on estimate' : d > 0 ? `${T.dur(d)} over` : `${T.dur(-d)} under`; };
   const rows = s.courses.filter(c => !statCourse || c.course === statCourse).flatMap(c => c.rows).reverse();
   return h`<h1>Stats</h1><div class="facts">
     <div class="card"><span class="muted">Hours left</span><strong>${hours(s.hoursLeft)}</strong>${s.noEstimate ? h`<span class="small muted">${s.noEstimate} open without an estimate</span>` : ''}</div>
@@ -228,21 +239,16 @@ function stats(v) {
     <div class="card"><span class="muted">Your recent pace</span><strong>${pc ? T.dur(pc.perDay * 3600e3) : '–'}</strong><span class="small muted">${pc ? `a day, over the last ${pc.n === 1 ? 'full day' : `${pc.n} full days`}` : 'needs one full day of work'}</span></div></div>
     ${pc?.short != null ? h`<p class="${pc.short > 0.05 ? 'warn' : 'muted'}">${pc.short > 0.05 ? `At this pace you would do about ${T.dur(pc.can * 3600e3)} by ${T.dayName(s.target)}, ${T.dur(pc.short * 3600e3)} short of the plan.` : `This pace is enough to finish the plan by ${T.dayName(s.target)}.`}</p>` : ''}
     <label class="f">Target date<input type="date" data-f="target" value="${s.target || ''}"></label>
-    <h2>Hours per day</h2><p class="small muted">A study day runs from 6 am to 6 am.</p>${histRows(v, hist)}
+    <h2>Hours per day</h2><p class="small muted">A study day runs from 6 am to 6 am.</p>${daysChart(v, { slot, hours })}
     <h2>By course</h2><p class="small muted">Estimate and actual compare finished tasks that have both.</p>
-    <div class="card wrap"><table><tr><th>Course<th class="n">Left<th class="n">Estimate<th class="n">Actual<th class="n">Difference<th class="n">All work</tr>${s.courses.map(c => h`<tr><td>${course(c.course)}</td><td class="n">${hours(c.left)}</td><td class="n">${c.compared ? hours(c.estDone) : ''}</td><td class="n">${c.compared ? T.dur(c.actDone) : ''}</td><td class="n">${c.compared ? diff(c.estDone, c.actDone) : ''}</td><td class="n">${T.dur(c.act)}</td></tr>`)}</table></div>
+    ${courseCompare(s.courses, { course, hours, diff })}
     <h2>By task</h2><label class="f">Course<select data-f="stat"><option value="">All courses</option>${s.courses.map(c => h`<option ${c.course === statCourse ? new Raw('selected') : ''}>${c.course}</option>`)}</select></label>
     ${rows.length ? h`<div class="card wrap"><table><tr><th>Task<th class="n">Estimate<th class="n">Actual<th class="n">Difference</tr>${rows.map(({ t, ms, incomplete }) => h`<tr><td>${t.title}<br>${course(t.course)}</td><td class="n">${t.est != null ? hours(t.est) : ''}</td><td class="n">${ms != null ? T.dur(ms) : ''}${incomplete ? h`<br><span class="small warn">time missing</span>` : ''}</td><td class="n">${t.done && t.est != null && ms != null && !incomplete ? diff(t.est, ms) : t.done ? '' : 'in progress'}</td></tr>`)}</table></div>` : h`<p class="muted">No recorded work yet.</p>`}`;
 }
 
-function histRows(v, days) {
-  const first = [...days.keys()].sort()[0]; if (!first) return h`<p class="muted">No recorded work yet.</p>`;
-  const n = Math.min(14, T.daysBetween(first, v.today) + 1), list = Array.from({ length: Math.max(1, n) }, (_, i) => T.addDays(v.today, -i));
-  return h`<div class="card wrap"><table><tr><th>Day<th>Courses<th class="n">Worked</tr>${list.map(d => { const x = days.get(d); return h`<tr><td>${T.dayName(d, v.today)}</td><td class="small">${x ? [...x.courses].sort((a, b) => b[1] - a[1]).map(([c, ms]) => `${c} ${T.dur(ms)}`).join(', ') : ''}</td><td class="n">${T.dur(x?.ms || 0)}</td></tr>`; })}</table></div>`;
-}
 function data(v) {
   if (imp) return preview(v);
-  const bs = [...v.db.backups.values()].sort((a, b) => b.at - a.at), lastExp = +localStorage.getItem('exported') || 0;
+  const bs = [...v.db.backups.values()].sort((a, b) => b.at - a.at), lastExp = saved('exported');
   return h`<h1>Data</h1><section class="card"><h3>Export</h3><p>One Excel file with your plan and problem log. Give it to Claude to read or edit.</p>
     <p class="small muted">${lastExp ? `Last exported on this device ${T.stamp(lastExp)}` : 'Not exported from this device yet'}</p><div class="bar"><button class="btn main" data-a="export">Export Excel file</button><button class="btn" data-a="copyprompt">Copy prompt for Claude</button></div>
     <p class="small muted">Paste the prompt to Claude along with the exported file, and add your changes at the end.</p></section>
@@ -278,6 +284,7 @@ function preview(v) {
 }
 
 // ---------- live numbers ----------
+const swNow = () => W.swText(W.elapsed(W.get(), Date.now()));
 function tick() {
   if (!store) return;
   const v = V();
@@ -285,7 +292,7 @@ function tick() {
   const task = id => v.db.tasks.get(id) || {}, parts = new Map(dayParts(v));
   const live = {
     today: () => T.dur(v.workedOn(v.today)), task: id => T.clock(v.work(task(id)).ms || 0), left: id => taskLeft(v, task(id)),
-    prob: id => T.clock(v.problemWork(v.db.problems.get(id) || {}) || 0),
+    sw: swNow, prob: id => T.clock(v.problemWork(v.db.problems.get(id) || {}) || 0),
   };
   for (const el of main.querySelectorAll('[data-live]')) {
     const k = el.dataset.live, id = el.dataset.id;
@@ -297,16 +304,19 @@ function tick() {
   document.title = v.running && v.db.tasks.has(v.running.taskId) ? `${T.clock(v.work(v.db.tasks.get(v.running.taskId)).ms)} Study tracker` : 'Study tracker';
 }
 setInterval(tick, 1000);
+setInterval(() => { if (tab !== 'today' || document.hidden || W.get().start == null) return; const el = main.querySelector('[data-live=sw]'); if (el) el.textContent = swNow(); }, 100);
+W.onOther(refresh);
 setInterval(() => { if (tab === 'today' && !dlg.open && !document.hidden) render(); }, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 
 // ---------- dialogs ----------
+const nextOrder = d => Math.max(0, ...V().tasks.filter(x => (x.date || null) === d).map(x => x.order || 0)) + 1;
 async function taskDialog(t, date) {
   const v = V(), isNew = !t; t = t || { date, course: '', title: '', est: null, notes: '', fins: {} };
   const num = s => s === '' ? null : Number(s), w = isNew ? null : v.work(t);
   const res = await ask({
     title: isNew ? 'Add task' : 'Edit task',
-    body: h`${field('Task', 'title', val(t.title))}<div class="two">${field('Date', 'date', `type="date" ${val(t.date)}`)}${courseField(v, t.course)}${field('Estimated hours', 'est', `type="number" step="any" min="0" inputmode="decimal" ${val(t.est)}`)}</div>
+    body: h`${field('Task', 'title', val(t.title))}<div class="two">${field('Date', 'date', `type="date" ${val(t.date)}`)}${courseField(v, t.course)}${field('Estimated hours', 'est', `type="number" step="any" min="0" inputmode="decimal" ${val(t.est)}`)}</div><input type="hidden" name="fit"><div data-tip data-id="${t.id || ''}">${t.done ? '' : tipFor(t)}</div>
       <label class="c"><input type="checkbox" name="isExam" ${t.isExam ? new Raw('checked') : ''}><span>Exam (shown in red)</span></label><label class="f">Notes<textarea name="notes" rows="2">${t.notes}</textarea></label>
       ${isNew ? '' : h`<div class="bar"><span class="grow">${w.ms != null ? h`<b>${T.dur(w.ms)} worked</b><br><span class="small muted">${when(t, v)}</span>` : h`<span class="muted">${w.incomplete ? 'A recorded time is missing' : 'No time recorded'}</span>`}</span><button type="button" class="btn sm" data-b="times">Adjust time</button></div>`}`,
     buttons: [...(isNew ? [] : [{ id: 'del', label: 'Delete', kind: 'danger' }]), CANCEL, { id: 'save', label: 'Save', kind: 'main' }],
@@ -323,11 +333,11 @@ async function taskDialog(t, date) {
   }
   const f = res.form, now = Date.now();
   const p = { title: f.title.trim(), date: f.date || null, course: M.courseName(v, f.course), est: num(f.est), isExam: !!f.isExam, notes: f.notes.trim() };
-  const nextOrder = d => Math.max(0, ...V().tasks.filter(x => (x.date || null) === d).map(x => x.order || 0)) + 1;
-  if (isNew) { await apply([{ t: 'set', c: 'tasks', id: M.newId('t'), v: { ...p, done: false, started: null, fins: {}, breakMin: null, order: nextOrder(p.date), updatedAt: now } }]); return; }
+  const fit = f.fit && +f.fit === p.est ? { estFit: p.est } : {};
+  if (isNew) { await apply([{ t: 'set', c: 'tasks', id: M.newId('t'), v: { ...p, ...fit, done: false, started: null, fins: {}, breakMin: null, order: nextOrder(p.date), updatedAt: now } }]); return; }
   const patch = Object.fromEntries(Object.entries(p).filter(([k, x]) => x !== (t[k] ?? (k === 'isExam' ? false : k === 'notes' ? '' : null))));
   if ('date' in patch) patch.order = nextOrder(p.date);
-  if (Object.keys(patch).length) await apply([{ t: 'patch', c: 'tasks', id: t.id, v: { ...patch, updatedAt: now } }]);
+  if (Object.keys(patch).length) await apply([{ t: 'patch', c: 'tasks', id: t.id, v: { ...patch, ...('est' in patch ? fit : {}), updatedAt: now } }]);
   if (res.id === 'times') await timeEditor(t.id);
 }
 
@@ -447,6 +457,50 @@ const act = {
     const from = await okToStart(V(), task(d.id)); if (from === null) return;
     const v = V(); await apply(M.startOps(v, task(d.id), v.now, dev, from ?? v.now)); navigator.storage?.persist?.();
   },
+  sw(d) {
+    const s = W.get(), now = Date.now();
+    W.put(d.n === 'reset' ? W.ZERO : d.n === 'lap' ? W.lap(s, now) : W.toggle(s, now)); render();
+    if (d.n === 'reset') toast('Stopwatch reset.', 'Undo', () => { W.put(s); render(); });
+  },
+  async swsave() {
+    const v = V(), s0 = W.get(), at = Date.now(), all = W.runs(s0, at), twice = W.total(all) - W.total(W.without(all, W.recorded(v)));
+    let l;
+    const r = await ask({
+      title: 'Count toward a course', body: h`<p><b class="num">${T.dur(W.total(all))}</b> on the stopwatch</p>${courseField(v, v.current()?.course || '')}${field('What did you work on?', 'title', `${val('Stopwatch session')} maxlength="200"`)}
+        ${twice >= 60e3 ? h`<label class="c"><input type="checkbox" name="skip" checked><span>Leave out ${T.dur(twice)} that your task timers already recorded</span></label>` : ''}`,
+      buttons: [CANCEL, { id: 'ok', label: 'Add time', kind: 'main' }],
+      check(f) {
+        if (!f.course.trim()) return 'Choose a course.';
+        const now = Date.now(); l = W.runs(W.get(), now); if (f.skip) l = W.without(l, W.recorded(M.view(store.db, now)));
+        if (W.total(l) < 60e3) return 'There is less than a minute to add.';
+      },
+    });
+    if (!r.id) return;
+    const now = Date.now(), w = V(), day = T.studyDay(l[0][0]), course = M.courseName(w, r.form.course), kept = W.get();
+    const ops = W.saveOps(l, { course, title: r.form.title.trim() || 'Stopwatch session' }, nextOrder(day), now, dev);
+    if (!await apply(ops)) return;
+    W.put(W.ZERO); render();
+    toast(`${T.dur(W.total(l))} added to ${course}.`, 'Undo', async () => {
+      if (!await apply(ops.map(({ c, id }) => ({ t: 'del', c, id })).reverse())) return;
+      if (W.elapsed(W.get(), Date.now()) === 0) W.put(kept.start == null ? kept : W.toggle(kept, now)); // do not wipe one started since
+      render();
+    });
+  },
+  async spread() {
+    const show = { course, hours: n => hours(Math.round(n * 10) / 10) }; let cap = LONG_DAY;
+    for (;;) {
+      const v = V(), res = spread(v, { cap }), n = res.moves.length;
+      const r = await ask({
+        title: 'Spread overdue tasks', body: h`${field('Most hours in one day', 'cap', `type="number" min="1" max="18" step="any" inputmode="decimal" ${val(cap)}`)}${spreadHtml(v, res, show)}`,
+        buttons: [CANCEL, { id: 'again', label: 'Update' }, ...(n ? [{ id: 'ok', label: `Move ${n} ${n === 1 ? 'task' : 'tasks'}`, kind: 'main' }] : [])],
+        check: (f, id) => !(+f.cap >= 1 && +f.cap <= 18) ? 'Enter 1 to 18 hours.' : id === 'ok' && +f.cap !== cap ? 'You changed the hours. Tap Update to see the new plan first.' : '',
+      });
+      if (!r.id) return;
+      if (r.id === 'again') { cap = +r.form.cap; continue; }
+      if (await apply(moveOps(V(), res.moves, Date.now()))) toast(`Moved ${n} ${n === 1 ? 'task' : 'tasks'}.`, 'Undo', () => apply(undoOps(res.moves, Date.now())));
+      return;
+    }
+  },
   async pause() { const v = V(); await apply(M.pauseOps(v, v.now, dev)); },
   async done(d) {
     const t = task(d.id); let v = V(), keepFinish = false; const at = M.stopTime(v, t.id, v.now), f = M.finOf(t);
@@ -483,8 +537,8 @@ const act = {
   },
   add: d => taskDialog(null, d.date), edit: d => taskDialog(task(d.id)), times: d => timeEditor(d.id), addprob: () => problemDialog(null), editprob: d => problemDialog(store.db.problems.get(d.id)),
   async est(d) {
-    const t = task(d.id), r = await ask({ title: 'Estimated hours', body: field(t.title, 'e', `type="number" step="any" min="0" inputmode="decimal" ${val(t.est)}`), buttons: [CANCEL, { id: 'ok', label: 'Save', kind: 'main' }], check: f => f.e !== '' && !(+f.e >= 0) ? 'Enter a number.' : '' });
-    if (r.id) await apply([{ t: 'patch', c: 'tasks', id: t.id, v: { est: r.form.e === '' ? null : +r.form.e, updatedAt: Date.now() } }]);
+    const t = task(d.id), r = await ask({ title: 'Estimated hours', body: h`${field(t.title, 'e', `type="number" step="any" min="0" inputmode="decimal" ${val(t.est)}`)}<input type="hidden" name="fit"><div data-tip data-id="${t.id}">${t.done ? '' : tipFor(t)}</div>`, buttons: [CANCEL, { id: 'ok', label: 'Save', kind: 'main' }], check: f => f.e !== '' && !(+f.e >= 0) ? 'Enter a number.' : '' });
+    if (r.id) await apply([{ t: 'patch', c: 'tasks', id: t.id, v: { est: r.form.e === '' ? null : +r.form.e, ...(r.form.fit && r.form.fit === r.form.e ? { estFit: +r.form.e } : {}), updatedAt: Date.now() } }]);
   },
   async move(d) {
     const t = task(d.id), td = V().today;
@@ -522,6 +576,13 @@ const act = {
     }
     if (!shared) { a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
     localStorage.setItem('exported', v.now); render(); toast(`Exported ${name}`);
+  },
+  snooze() { try { localStorage.setItem('snoozed', Date.now()); } catch { } render(); toast('You will be reminded in 2 days.'); },
+  find(d) {
+    if (d.n === 'clear') find = { q: '', course: '', open: false };
+    else if (d.n === 'open') find.open = !find.open;
+    else find.course = find.course === d.c ? '' : d.c;
+    render();
   },
   impcancel() { imp = null; render(); },
   async impapply() {
@@ -595,6 +656,29 @@ document.addEventListener('change', async e => {
     else if (x === '') delete s.map[f]; else s.map[f] = +x;
     rebuild();
   }
+});
+const tipFor = ({ id, course, title, est, estFit }) => fitted({ est, estFit }) ? '' : suggestHtml(suggest(V(), { course: course || '', title: title || '', est, skipId: id }));
+/** Keeps the estimate tip in step with what is typed. Taking the tip hides it, so it is not applied twice. */
+dlg.addEventListener('input', () => {
+  const box = dlg.querySelector('[data-tip]'), f = dlg.querySelector('form'); if (!box) return;
+  const t = store.db.tasks.get(box.dataset.id) || {}, e = f.est || f.e;
+  box.innerHTML = t.done ? '' : out(tipFor({ id: t.id, course: f.course ? f.course.value : t.course, title: f.elements.title ? f.elements.title.value : t.title, est: e.value === '' ? null : +e.value, estFit: f.fit.value ? +f.fit.value : t.estFit }));
+});
+dlg.addEventListener('click', e => {
+  const b = e.target.closest('[data-fill]'); if (!b) return;
+  const i = dlg.querySelector('[name=est], [name=e]'); i.value = dlg.querySelector('[name=fit]').value = b.dataset.fill; b.closest('[data-tip]').innerHTML = ''; i.focus();
+});
+/** Redraws only what comes after the search box. Replacing the box itself would break typing on phone keyboards. */
+function redrawAfter(live, fresh, box) {
+  const a = [...live.children].find(x => x.contains(box)), b = [...fresh.children].find(x => x.id === box.id || x.querySelector('#' + box.id));
+  while (a.nextSibling) a.nextSibling.remove();
+  while (b.nextSibling) live.append(b.nextSibling);
+  if (a !== box) redrawAfter(a, b, box);
+}
+document.addEventListener('input', e => {
+  if (e.target.id !== 'find-q') return;
+  find.q = e.target.value;
+  const fresh = document.createElement('div'); fresh.innerHTML = out(plan(V())); redrawAfter(main, fresh, e.target);
 });
 addEventListener('hashchange', () => { tab = location.hash.slice(1); render(); });
 addEventListener('online', refresh); addEventListener('offline', refresh);

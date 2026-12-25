@@ -27,7 +27,7 @@ export function focusMark(root) {
       : el.tagName.toLowerCase() + ATTRS.filter(a => el.hasAttribute(a)).map(a => `[${a}="${CSS.escape(el.getAttribute(a))}"]`).join('');
   // Start turns into Pause, and an arrow is switched off at the end of its list: then use the button that took over.
   const a = el.dataset.a, row = `[data-flip="${CSS.escape(el.closest('[data-flip]')?.dataset.flip || '')}"]`;
-  const near = a === 'start' || a === 'pause' ? el.closest('.hero') ? '.hero .btn.main' : `${row} .go` : a === 'up' || a === 'down' ? `${row} .icon:not(:disabled)` : null;
+  const near = a === 'start' || a === 'pause' ? el.closest('.hero') ? '.hero .btn.main' : `${row} .go` : a === 'sw' ? '.sw .btn.main' : a === 'up' || a === 'down' ? `${row} .icon:not(:disabled)` : null;
   return { sel, near, i: [...root.querySelectorAll(sel)].indexOf(el) };
 }
 export function refocus(root, mark) {
